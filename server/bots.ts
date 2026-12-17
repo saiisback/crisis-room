@@ -20,11 +20,11 @@ export async function botTick() {
     const ph = G.phase()
     for (const p of all(`SELECT * FROM people WHERE role IN ('team','judge') AND did IS NULL`)) {
       const k = generatePrivateKey(), address = privateKeyToAccount(k).address
-      run('UPDATE people SET did=?, address=?, bot_key=?, coi_declared=1 WHERE id=?', `bot:${address}`, address, k, p.id)
+      run('UPDATE people SET did=?, address=?, bot_key=?, bot=1, coi_declared=1 WHERE id=?', `bot:${address}`, address, k, p.id)
       if (p.wallet != null) G.fund([p.id]); changed()
     }
-    run(`UPDATE people SET coi_declared=1 WHERE bot_key IS NOT NULL AND coi_declared=0`)
-    for (const p of all('SELECT * FROM people WHERE bot_key IS NOT NULL')) try {
+    run(`UPDATE people SET coi_declared=1 WHERE bot=1 AND coi_declared=0`)
+    for (const p of all('SELECT * FROM people WHERE bot=1')) try {
       if (ph === 'r1_live' && p.role === 'team') {
         if (!p.r1_start) G.r1Start(p)
         else if (!p.r1_finish && at(`r1:${p.id}:${p.r1_index}`, 3, 12)) { const c = all('SELECT * FROM clues ORDER BY ord,id')[p.r1_index]; G.r1Answer(p, c.id, c.answer.split('|')[0]) }

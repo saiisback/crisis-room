@@ -1,0 +1,3 @@
+import { ec, nth } from './ui'
+/** What every team raised, in final order. */
+export const Standing = ({ rows, me }: { rows: any[]; me?: number }) => <section><h2>Total investment</h2><div className="scroll standing"><table><thead><tr><th>Rank</th><th>Team</th><th>Total raised</th><th>Judges</th><th>Teams</th><th>Score</th></tr></thead><tbody>{rows.map(r => <tr key={r.id} className={r.id === me ? 'mine' : ''}><td className="num">{nth(r.rank)}</td><td><b>{r.name}</b></td><td className="num"><b>{ec(r.judgeEC + r.teamEC)} EC</b></td><td className="num">{ec(r.judgeEC)}</td><td className="num">{ec(r.teamEC)}</td><td className="num">{r.total.toFixed(2)}</td></tr>)}</tbody></table></div></section>

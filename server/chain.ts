@@ -114,15 +114,17 @@ let gas = 0n
 export const gasBalance = () => Number(gas) / 1e18
 export async function refreshGas() {
   gas = await pub.getBalance({ address: relayer.address }).catch(() => gas)
-  if (gas < 2n * 10n ** 18n && chain.id === 10143) await faucet().catch(e => console.error('faucet:', e.message))
+  if (gas < 3n * 10n ** 18n && chain.id === 10143) await faucet().catch(e => console.error('faucet:', e.message))
   // Jobs are safe to repeat (the contract rejects duplicates), so a stopped queue heals itself once the cause is gone.
   if (gas > 5n * 10n ** 16n && one(`SELECT 1 FROM jobs WHERE status='failed'`)) retry()
 }
-let lastFaucet = 0
+let nextFaucet = 0
 export async function faucet() {
-  if (Date.now() - lastFaucet < 600_000) return
-  lastFaucet = Date.now()
+  if (Date.now() < nextFaucet) return
+  nextFaucet = Date.now() + 600_000
   const r = await fetch('https://agents.devnads.com/v1/faucet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chainId: chain.id, address: relayer.address }), signal: AbortSignal.timeout(20_000) })
+  // Asking again every few minutes only keeps a rate limit alive.
+  if (r.status === 429) nextFaucet = Date.now() + (Number(r.headers.get('retry-after')) * 1000 || 6 * 3_600_000)
   console.log('faucet', r.status, (await r.text()).slice(0, 200))
   gas = await pub.getBalance({ address: relayer.address })
 }

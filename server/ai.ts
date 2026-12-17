@@ -5,7 +5,7 @@ import { createHash } from 'crypto'
 import { mkdirSync } from 'fs'
 import { resolve } from 'path'
 import { cfg, domain, template } from './seed'
-import { words, type Scores } from './rules'
+import { missed, words, type Scores } from './rules'
 
 const useCli = () => !process.env.ANTHROPIC_API_KEY && process.env.CLAUDE_CLI === '1'
 /** Claude is reachable, through an API key or the Claude account signed in on this server. */
@@ -36,7 +36,8 @@ let client: Anthropic | undefined
 const ai = () => (client ??= new Anthropic({ timeout: 15_000, maxRetries: 2 }))
 const blind = (team: number) => createHash('sha256').update(`${process.env.SESSION_SALT ?? 'crisis'}:${team}`).digest('hex').slice(0, 12)
 
-const Score = z.object({ accuracy: z.number(), creativity: z.number(), conciseness: z.number(), rationale: z.string(), flags: z.array(z.string()), confidence: z.number() })
+const Score = z.object({ accuracy: z.number(), creativity: z.number(), conciseness: z.number(), rationale: z.string(), flags: z.array(z.string()), confidence: z.number(),
+  misses_question: z.boolean().describe('true if the answer does not address the question that was asked'), severe_factual_error: z.boolean() })
 export type Judged = Scores & { rationale: string; flags: string[]; by: string }
 
 export async function judge(team: number, dom: string, question: string, previous: string, answer: string): Promise<Judged> {
@@ -54,7 +55,8 @@ export async function judge(team: number, dom: string, question: string, previou
     o = r.parsed_output
   }
   for (const k of ['accuracy', 'creativity', 'conciseness'] as const) if (!(o[k] >= 0 && o[k] <= 10)) throw new Error('Score out of range')
-  return { ...o, by: c.model }
+  const said = missed(o.flags)
+  return { ...o, flags: [...o.flags, ...(o.misses_question && !said ? ['misses_question'] : []), ...(o.severe_factual_error && !said ? ['severe_factual_error'] : [])], by: c.model }
 }
 
 export async function nextQuestion(dom: string, session: number, num: number, previous: string, xp: number): Promise<{ text: string; source: string }> {
