@@ -12,13 +12,13 @@ test('caps', () => {
   expect(R.applyCaps(long, nine, ['misses question']).accuracy).toBe(2); expect(R.applyCaps(long, nine, ['severe_factual_error']).accuracy).toBe(2); expect(R.applyCaps(long, nine, ['generic', 'missing_key_risk']).accuracy).toBe(9)
 })
 test('budget bands', () => {
-  const t = [400, 300, 200].map((xp, i) => ({ id: i, xp, qualified: true })).concat([150, 100, 20].map((xp, i) => ({ id: i + 3, xp, qualified: false })))
-  const b = R.normalize(t, 6000)
-  expect(b.map(x => x.budget)).toEqual([15000, 10500, 6000, 5900, 3600, 0])
-  expect(b.map(x => x.score)).toEqual([100, 85, 70, 65, 55, 40])
-  const tie = (q: boolean, F: number) => R.normalize([1, 2].map(id => ({ id, xp: 5, qualified: q })), F)[0].budget
-  expect([tie(true, 6000), tie(true, 10000), tie(false, 6000)]).toEqual([10500, 12500, 3000])
-  expect(R.normalize(t, 99999)[2].budget).toBe(10000)
+  const t = Array.from({ length: 13 }, (_, i) => ({ id: i, xp: 500 - i * 20, qualified: i < 6 })), b = R.normalize(t, 8000, 2700)
+  expect(b.slice(0, 10).every(x => x.budget >= 8000 && x.budget <= 15000)).toBe(true); expect([b[0].budget, b[9].budget]).toEqual([15000, 8000])
+  expect(b.slice(10).map(x => x.budget)).toEqual([5900, 4300, 2700]); expect([b[0].score, b[9].score, b[10].score, b[12].score]).toEqual([100, 70, 65, 40])
+  const small = R.normalize(t.slice(0, 8), 8000, 2700).map(x => x.budget); expect([Math.max(...small), Math.min(...small)]).toEqual([15000, 8000])
+  const tie = (top: number, F: number) => R.normalize([1, 2].map(id => ({ id, xp: 5, qualified: false })), F, 0, top)[0].budget
+  expect([tie(10, 8000), tie(10, 10000), tie(0, 8000)]).toEqual([11500, 12500, 3000]); expect(R.normalize(t, 99999)[9].budget).toBe(10000)
+  expect(R.normalize([{ id: 1, xp: 9, time: 5, qualified: false }, { id: 2, xp: 9, time: 3, qualified: false }], 8000, 2700, 1)[0].id).toBe(2)
 })
 test('bids', () => {
   expect(R.maxBid(15000)).toBe(4500); expect(R.maxBid(5900)).toBe(1700); expect(R.maxBid(1000)).toBe(300)
@@ -40,7 +40,7 @@ test('clue answers', () => {
   expect(R.normAnswer('route 66')).not.toBe(R.normAnswer('66')); expect(R.normAnswer('9')).not.toBe(R.normAnswer('90')); expect([1, 2, 3, 9].map(R.cooldown)).toEqual([5, 10, 20, 60])
 })
 test('the lowest team can back three others', () => {
-  const b = R.normalize([400, 300, 150, 20].map((xp, id) => ({ id, xp, qualified: id < 2 })), 6000, 2700)
+  const b = R.normalize([400, 300, 150, 20].map((xp, id) => ({ id, xp, qualified: id < 2 })), 6000, 2700, 2)
   expect(b.map(x => x.budget)).toEqual([15000, 6000, 5900, 2700]); expect(b.map(x => R.affordable(x.budget))).toEqual([3, 3, 3, 3]); expect(R.affordable(2600)).toBe(2)
 })
 test('question bank', () => { for (const v of [...Object.values(QUESTIONS), generic('Space')]) { expect(v.length).toBe(BANK); expect(new Set(v).size).toBe(BANK) } const all = Object.values(QUESTIONS).flat(); expect(new Set(all).size).toBe(all.length) })

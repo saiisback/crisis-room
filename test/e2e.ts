@@ -108,7 +108,7 @@ await play(1, Q, 2)
 ok((await N[0].req('/api/answer', { slot: (await A()).slots.find((s: any) => s.session === 2).id, text })).s === 403, 'non-qualifier answer rejected by the server')
 await do_('lock_s2'); a = await A()
 const w = (id: number) => a.people.find((p: any) => p.id === id).wallet
-ok(Math.max(...top.map(w)) === 15000 && Math.min(...top.map(w)) === 6000 && N.every(n => w(n.id) >= 2700 && w(n.id) <= 5900), `budgets ${T.map(t => w(t.id)).join(', ')}`)
+ok(Math.max(...top.map(w)) === 15000 && T.every(t => w(t.id) >= 8000 && w(t.id) <= 15000) && Math.min(...T.map(t => w(t.id))) === 8000, `budgets ${T.map(t => w(t.id)).join(', ')}`)
 
 console.log('Round 3'); await until(async () => { const q = (await A()).queue; return q.done === 2 && q.total === 2 }, 'contract deployed and EC minted on testnet')
 const order = (await A()).pitches.map((p: any) => p.id).slice(0, 4); await do_('pitch_order', { ids: order }); await do_('start_r3')
@@ -135,7 +135,8 @@ for (const [i, tid] of order.entries()) {
     const r = await p.bid(tid, amt); if (r.s !== 200) ok(false, JSON.stringify(r))
   }
   const rem = (await rich.state()).invest; ok(rem.remaining === rem.budget - rem.bids.reduce((x: number, b: any) => x + b.amount, 0), `pitch ${i + 1}: wallet balance adds up`)
-  if (!i) { const s = JSON.stringify(await A()); ok(!s.includes('"amount"') && !s.includes('judgeEC'), 'admins cannot see sealed amounts'); ok((await A()).log.some((b: any) => b.investor === 'Judge C' && b.judge && b.at), 'organisers see who invested and when') }
+  if (!i) { ok((await A()).log.some((b: any) => b.investor === 'Judge C' && b.judge && b.at && b.amount >= 500), 'organisers see who invested, how much and when')
+    const seen = [await J[0].state(), await rich.state(), await (await fetch(U + '/api/public')).json()] as any[]; ok(seen.every(x => !x.log && !x.allBids && !x.standing && !x.final) && seen.slice(0, 2).every(x => { const { bids, ...rest } = x.invest; return bids.length <= 1 && !JSON.stringify({ ...x, invest: rest }).includes('"amount"') }) && !JSON.stringify(seen[2]).includes('"amount"'), 'teams, judges and the projector never receive sealed amounts') }
   const frozen = i === 3 && process.env.CHAIN_PID; if (frozen) process.kill(+frozen, 'SIGSTOP')
   await do_('lock_bids', i === 3 ? { team: tid } : { team: tid, force: true, reason: 'test run' })
   await until(async () => (await A()).pitches.find((p: any) => p.id === tid).state === 'locked', 'window locked after 5s grace')

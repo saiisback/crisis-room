@@ -272,14 +272,14 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
   start_s2() { inPhase('qualified'); makeSlots(2, cfg().s2, [...new Set(teams().filter(t => t.qualified).map(t => t.domain as string))]); go('s2_live'); for (const s of all('SELECT * FROM slots WHERE session=2 AND num=1')) void generate(s) },
   lock_s2(b) {
     inPhase('s2_live'); noneLive(2)
-    const floor = b.floor == null ? cfg().floor : inRange(b.floor, 6000, 10_000, 'The floor'), xs = teams().map(t => ({ id: t.id, xp: xp(t.id).x, qualified: !!t.qualified }))
-    const out = R.normalize(xs, floor, cfg().lowFloor)
-    for (const o of out) { const q = !!person(o.id).qualified; need(o.budget >= 0 && o.budget <= R.CAP && (q || o.budget < 6000), 'Budget invariant failed', 500); run('UPDATE people SET wallet=?, remaining=? WHERE id=?', o.budget, o.budget, o.id) }
+    const floor = b.floor == null ? cfg().floor : inRange(b.floor, 6000, 10_000, 'The floor'), xs = teams().map(t => { const v = xp(t.id); return { id: t.id, xp: v.x, time: v.t, qualified: !!t.qualified } })
+    const out = R.normalize(xs, floor, cfg().lowFloor, cfg().top)
+    for (const o of out) { need(o.budget >= 0 && o.budget <= R.CAP && (o.best ? o.budget >= floor : o.budget < 6000), 'Budget invariant failed', 500); run('UPDATE people SET wallet=?, remaining=? WHERE id=?', o.budget, o.budget, o.id) }
     run(`UPDATE people SET wallet=?, remaining=? WHERE role='judge'`, cfg().judgeWallet, cfg().judgeWallet)
     const order = [...out].sort((a, c) => c.score - a.score || xs.find(x => x.id === c.id)!.xp - xs.find(x => x.id === a.id)!.xp)
     snap(2, order.map((o, i) => ({ id: o.id, score: o.score, rank: i + 1 })))
     ;[...order].reverse().forEach((o, i) => run('UPDATE people SET pitch_order=? WHERE id=?', i, o.id))
-    audit('budgets.freeze', 'round 3', { floor }, out.map(o => ({ team: nameOf(o.id), budget: o.budget })))
+    audit('budgets.freeze', 'round 3', { top: cfg().top, floor }, out.map(o => ({ team: nameOf(o.id), budget: o.budget })))
     C.enqueue('deploy'); fund(investors().map(i => i.id)); go('s2_locked')
   },
   start_r3() { inPhase('s2_locked'); need(pitches().length >= 2, 'At least two teams must pitch.'); go('r3_live') },
@@ -383,7 +383,7 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
   save_cfg(b, me) {
     const o = cfg(), n: any = {}, locked = SCORING.filter(k => b[k] != null && JSON.stringify(b[k]) !== JSON.stringify(o[k]))
     need(!locked.length || !scoringLocked(), 'Scoring settings are locked once session 1 starts, so every answer is judged the same way.')
-    const range: Record<string, [number, number, string]> = { K: [1, 8, 'Qualifiers'], floor: [6000, 10000, 'The premium floor'], lowFloor: [0, 3000, 'The lowest budget for other teams'], startBy: [0, 900, 'The time to start the hunt'], s1: [1, 7, 'Session 1 questions'], s2: [1, 7, 'Session 2 questions'], window: [15, 1800, 'The answer window'], judgeWallet: [2700, 15000, 'The judge wallet'] }
+    const range: Record<string, [number, number, string]> = { K: [1, 8, 'Qualifiers'], top: [1, 50, 'The number of top-budget teams'], floor: [6000, 10000, 'The lowest top budget'], lowFloor: [0, 3000, 'The lowest budget for other teams'], startBy: [0, 900, 'The time to start the hunt'], s1: [1, 7, 'Session 1 questions'], s2: [1, 7, 'Session 2 questions'], window: [15, 1800, 'The answer window'], judgeWallet: [2700, 15000, 'The judge wallet'] }
     for (const k in range) if (b[k] != null) n[k] = Math.round(inRange(b[k], ...range[k]))
     if (n.lowFloor) need(n.lowFloor % 100 === 0, 'The lowest budget must be a multiple of 100.', 400)
     need((n.s1 ?? o.s1) + (n.s2 ?? o.s2) <= BANK, `There are ${BANK} questions per domain, so the two sessions can have ${BANK} at most.`, 400)
@@ -487,8 +487,8 @@ export function playerView(p: Person, me: Session) {
   }
 }
 const bidList = () => all('SELECT * FROM bids ORDER BY target, amount DESC').map(b => ({ id: b.id, investor: nameOf(b.investor), target: b.target, targetName: nameOf(b.target), amount: b.amount, judge: person(b.investor).role === 'judge', voided: !!b.voided, reason: b.void_reason, pending: !!b.pending, tx: b.open_tx, at: b.at }))
-/** Who invested in whom and when. Amounts stay sealed, organisers included, until the last window closes. */
-const bidLog = () => all('SELECT investor,target,at,seal_tx FROM bids ORDER BY at').map(b => ({ investor: nameOf(b.investor), judge: person(b.investor).role === 'judge', target: b.target, at: b.at, tx: b.seal_tx }))
+/** Every bid as it arrives. Organisers only: teams and judges never receive this before the last window closes. */
+const bidLog = () => all('SELECT investor,target,amount,at,seal_tx FROM bids ORDER BY at').map(b => ({ investor: nameOf(b.investor), judge: person(b.investor).role === 'judge', target: b.target, amount: b.amount, at: b.at, tx: b.seal_tx }))
 export function adminView(me: Person) {
   const ph = phase(), q = one(`SELECT count(*) total, sum(status='done') done, max(CASE WHEN status='failed' THEN kind||': '||error END) error FROM jobs`)
   const inv = ['r3_live', 's2_locked', 'r3_revealed', 'published'].includes(ph)
@@ -499,7 +499,6 @@ export function adminView(me: Person) {
     log: ph === 'r3_live' ? bidLog() : null,
     slots: all('SELECT * FROM slots ORDER BY session DESC,num,domain').map(s => ({ ...s, ready: ready(s), teams: eligible(s).map(t => { const a = one('SELECT * FROM answers WHERE slot=? AND team=?', s.id, t.id), pr = one('SELECT * FROM prompts WHERE slot=? AND team=?', s.id, t.id); return { id: t.id, name: t.name, prompt: pr?.text, source: pr?.source, acked: !!ackOf(s.id, t.id), answer: a ? { ...a, flags: JSON.parse(a.flags) } : null } }) })),
     approvals: all(`SELECT * FROM approvals WHERE status='pending'`).map(a => ({ ...a, byName: nameOf(a.by), payload: undefined })),
-    // Amounts and partial totals are withheld from admins too until the reveal.
     final: ['r3_revealed', 'published'].includes(ph) ? { ...results(), bids: bidList(), chainMatch: get('chain_match', null) } : null, chainMatch: get('chain_match', null),
     queue: { total: q.total, done: q.done ?? 0, error: q.error }, gas: C.gasBalance(), relayer: C.relayer.address, symbol: C.chain.nativeCurrency.symbol,
     audit: all('SELECT * FROM audit ORDER BY id DESC LIMIT 60'),
@@ -507,4 +506,4 @@ export function adminView(me: Person) {
 }
 export const exportAll = () => ({ exported_at: new Date().toISOString(), phase: phase(), contract: C.contract(), results: get('results', null), growth: growth(),
   answers: all(`SELECT a.*, p.name team_name, s.session, s.num, s.domain FROM answers a JOIN people p ON p.id=a.team JOIN slots s ON s.id=a.slot`),
-  bids: ['r3_revealed', 'published'].includes(phase()) ? bidList() : 'sealed', transactions: all('SELECT id,kind,status,hash FROM jobs'), audit: all('SELECT * FROM audit ORDER BY id') })
+  bids: bidList(), transactions: all('SELECT id,kind,status,hash FROM jobs'), audit: all('SELECT * FROM audit ORDER BY id') })

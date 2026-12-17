@@ -16,7 +16,7 @@ export const DOMAINS: Domain[] = [
     numbers: [['Meals a day', '7,200'], ['Offices', '190'], ['Gross margin', '34%'], ['Cash runway', '9 months']], growth: [15, 21, 26, 34, 33, 42] },
 ]
 export const DEFAULTS = {
-  K: 6, floor: 6000, lowFloor: 2700, startBy: 120, s1: 5, s2: 3, window: 300, judgeWallet: 10_000, model: 'claude-opus-5-5', scorer: 'auto' as 'auto' | 'claude' | 'manual' | 'rehearsal',
+  K: 6, top: 10, floor: 8000, lowFloor: 2700, startBy: 120, s1: 5, s2: 3, window: 300, judgeWallet: 10_000, model: 'claude-opus-5-5', scorer: 'auto' as 'auto' | 'claude' | 'manual' | 'rehearsal',
   weights: { accuracy: .5, creativity: .3, conciseness: .2 },
   judgePrompt: `You score one answer from a business crisis simulation. Give accuracy, creativity and conciseness from 0 to 10 in steps of 0.5.
 Accuracy: correct, relevant to the domain and crisis, realistic and feasible. Creativity: original, specific, differentiated. Conciseness: direct, well reasoned, no filler.

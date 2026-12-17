@@ -1,5 +1,5 @@
 // Pure event rules. Everything here is deterministic and unit-tested.
-export const CAP = 15_000, NON_QUAL_MAX = 5_900, MIN_BID = 500, STEP = 100, MIN_BACKS = 3
+export const CAP = 15_000, LOWER_MAX = 5_900, MIN_BID = 500, STEP = 100, MIN_BACKS = 3
 const r100 = (n: number) => Math.round(n / 100) * 100
 
 export type Weights = { accuracy: number; creativity: number; conciseness: number }
@@ -25,20 +25,22 @@ export const xpOf = (s: Scores, w: Weights) =>
 
 export const growth1 = (tMin: number, t: number | null) => (t ? Math.round((100 * tMin) / t) : 0)
 
-export function normalize(teams: { id: number; xp: number; qualified: boolean }[], floor: number, low = 0) {
+/** Round 3 budgets. The best `top` teams share the band from `floor` to 15,000 and everyone else shares the one from `low` to 5,900. */
+export function normalize(teams: { id: number; xp: number; qualified: boolean; time?: number }[], floor: number, low = 0, top = 10) {
   const F = Math.max(6000, Math.min(10_000, floor))
-  const group = (q: boolean) => {
-    const g = teams.filter(t => t.qualified === q), xs = g.map(t => t.xp)
-    const lo = Math.min(...xs), hi = Math.max(...xs)
+  // Session 2 teams come first, then total XP, then the faster team.
+  const order = [...teams].sort((a, b) => +b.qualified - +a.qualified || b.xp - a.xp || (a.time ?? 0) - (b.time ?? 0) || a.id - b.id)
+  const group = (g: typeof teams, best: boolean) => {
+    const xs = g.map(t => t.xp), lo = Math.min(...xs), hi = Math.max(...xs)
     return g.map(t => {
       const tied = hi === lo, n = tied ? 0.5 : (t.xp - lo) / (hi - lo)
-      return q
-        ? { id: t.id, budget: Math.min(CAP, r100(F + (CAP - F) * n)), score: Math.round(70 + 30 * n) }
-        // Spec: an all-tied lower band gets 3,000 (the midpoint 2,950 rounded up to 100).
-        : { id: t.id, budget: tied ? 3000 : r100(low + (NON_QUAL_MAX - low) * n), score: Math.round(40 + 25 * n) }
+      return best
+        ? { id: t.id, best, budget: Math.min(CAP, r100(F + (CAP - F) * n)), score: Math.round(70 + 30 * n) }
+        // An all-tied lower band gets 3,000.
+        : { id: t.id, best, budget: tied ? 3000 : r100(low + (LOWER_MAX - low) * n), score: Math.round(40 + 25 * n) }
     })
   }
-  return [...group(true), ...group(false)]
+  return [...group(order.slice(0, top), true), ...group(order.slice(top), false)]
 }
 
 export const maxBid = (remaining: number) => Math.floor((remaining * 3) / (10 * STEP)) * STEP
