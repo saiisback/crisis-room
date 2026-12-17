@@ -20,14 +20,19 @@ const same = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buf
 const cookie = (r: Request, n: string) => r.headers.get('cookie')?.split(/;\s*/).find(c => c.startsWith(n + '='))?.slice(n.length + 1)
 const who = (r: Request, staff: boolean) => {
   const c = cookie(r, staff ? 'cr_staff' : 'cr_team'); if (!c) return null
-  const p = one('SELECT * FROM people WHERE session=?', hash(c))
-  return p && staff === ['admin', 'superadmin'].includes(p.role) ? p : null
+  const s = one('SELECT * FROM sessions WHERE token=?', hash(c)), p = s && one('SELECT * FROM people WHERE id=?', s.person)
+  return p && staff === ['admin', 'superadmin'].includes(p.role) ? { p, s: s as G.Session } : null
 }
+const DAYS = 14
 const json = (b: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(b, { status, headers: { 'cache-control': 'no-store', ...headers } })
-const signIn = (r: Request, id: number, name: string) => {
-  const t = randomBytes(32).toString('hex'); run('UPDATE people SET session=?, last_seen=? WHERE id=?', hash(t), Date.now(), id)
+/** Every device gets its own session, so signing in somewhere else never signs this one out. */
+const signIn = (r: Request, id: number, name: string, did: string | null = null, address: string | null = null) => {
+  const t = randomBytes(32).toString('hex'), k = hash(t), n = Date.now(); run('DELETE FROM sessions WHERE seen<?', n - DAYS * 864e5)
+  run('INSERT INTO sessions VALUES(?,?,?,?,?,?)', k, id, did, address, n, n); run('UPDATE people SET last_seen=? WHERE id=?', n, id)
+  // The first device answers for the team. A later one takes over only if that device is gone, or when someone asks it to.
+  if (did) run('UPDATE people SET driver=? WHERE id=? AND (driver IS NULL OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=driver AND seen>?))', k, id, n - 60_000)
   const secure = r.headers.get('x-forwarded-proto') === 'https' ? '; Secure' : ''
-  return { 'set-cookie': `${name}=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secure}` }
+  return { 'set-cookie': `${name}=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DAYS * 86400}${secure}` }
 }
 const tries = new Map<string, { n: number; t: number }>()
 const ipOf = (r: Request, s: any) => r.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() ?? s.requestIP(r)?.address ?? ''
@@ -49,21 +54,25 @@ async function join(r: Request, b: any) {
     need(jwks, 'Privy is not configured on this server.', 400)
     const v = await jwtVerify(b.token, jwks, { issuer: 'privy.io', audience: APP! }).catch(() => null); need(v?.payload.sub, 'Your Privy session has expired. Sign in again.', 401); did = v.payload.sub
   } else { need(LOCAL, 'Sign in with Privy.', 401); did = `local:${address}` }
-  let p = one('SELECT * FROM people WHERE did=?', did)
-  const c = String(b.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const m = one('SELECT * FROM members WHERE did=?', did), c = String(b.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+  let p = m && one('SELECT * FROM people WHERE id=?', m.person)
   if (!p) {
     if (!c) return json({ needsCode: true })
     p = one(`SELECT * FROM people WHERE code=? AND role IN ('team','judge')`, c); need(p, 'That code was not recognised. Check it with an organiser.', 401)
     if (b.portal && b.portal !== p.role) throw new Err(409, `That is a ${p.role} code. Use the ${p.role} portal instead.`, { portal: p.role })
-    need(!p.did || p.bot_key, 'This code has already been used. Ask an organiser to reset it.')
-    need(!p.bot_key || p.wallet == null, 'A simulated player already holds this seat for round 3. Reset the event to take it over.')
-    need(!one('SELECT 1 FROM people WHERE address=?', address), 'This wallet already belongs to another seat.')
-    run('UPDATE people SET did=?, address=?, bot_key=NULL WHERE id=?', did, address, p.id)
-    if (p.wallet != null) G.fund([p.id])
-    audit('seat.claim', p.name, null, { address })
-  } else need(!c || p.code === c, `You are already signed in as ${p.name}.`)
-  need(p.address == null || p.address === address, 'This seat is linked to a different wallet.')
-  changed(); return json({ ok: true, role: p.role }, 200, signIn(r, p.id, 'cr_team'))
+    need(!one('SELECT 1 FROM members WHERE address=?', address), 'This wallet already belongs to another seat.')
+    const open = !p.did || p.bot
+    need(open || p.role === 'team', 'This code has already been used. Ask an organiser to reset it.')
+    run('INSERT INTO members VALUES(?,?,?)', did, p.id, address)
+    // Taking a simulated seat after budgets froze keeps the wallet that already holds its credits.
+    if (open && p.bot && p.wallet != null) run('UPDATE people SET did=?, bot=0, coi_declared=0 WHERE id=?', did, p.id)
+    else if (open) { run('UPDATE people SET did=?, address=?, bot_key=NULL, bot=0, coi_declared=0 WHERE id=?', did, address, p.id); if (p.wallet != null) G.fund([p.id]) }
+    audit(open ? 'seat.claim' : 'seat.teammate', p.name, null, { address })
+  } else {
+    need(!c || p.code === c, `You are already signed in as ${p.name}.`)
+    need(m.address === address, 'This seat is linked to a different wallet.')
+  }
+  const h = signIn(r, p.id, 'cr_team', did, address); changed(); return json({ ok: true, role: p.role }, 200, h)
 }
 
 const DIST = resolve(process.env.DIST ?? 'dist')
@@ -97,10 +106,10 @@ const server = Bun.serve({
           }, cancel() { off() },
         }), { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } })
       }
-      const me = who(r, staffRoute)
+      const w = who(r, staffRoute), me = w?.p
       if (r.method === 'GET') {
         need(me, 'Sign in first.', 401)
-        if (path === '/api/state') { run('UPDATE people SET last_seen=? WHERE id=?', Date.now(), me.id); return json(G.playerView(me)) }
+        if (path === '/api/state') { run('UPDATE people SET last_seen=? WHERE id=?', Date.now(), me.id); run('UPDATE sessions SET seen=? WHERE token=?', Date.now(), w!.s.token); return json(G.playerView(me, w!.s)) }
         if (path === '/api/admin/state') return json(G.adminView(me))
         if (path === '/api/admin/export') { withActor({ actor: me.name, device: ipOf(r, s) }, () => audit('export', 'event')); return json(G.exportAll(), 200, { 'content-disposition': 'attachment; filename="crisis-room.json"' }) }
         const m = path.match(/^\/api\/resource\/(\d+)$/)
@@ -119,16 +128,21 @@ const server = Bun.serve({
         need(p, 'That passcode was not recognised.', 401); return p }); withActor({ ...actor, actor: p.name }, () => audit('staff.login', p.name)); return json({ ok: true }, 200, signIn(r, p.id, 'cr_staff'))
       }
       need(me, 'Sign in first.', 401)
-      if (path === '/api/logout' || path === '/api/admin/logout') { run('UPDATE people SET session=NULL WHERE id=?', me.id); return json({ ok: true }) }
+      if (path === '/api/logout' || path === '/api/admin/logout') { run('DELETE FROM sessions WHERE token=?', w!.s.token); run('UPDATE people SET driver=NULL WHERE driver=?', w!.s.token); changed(); return json({ ok: true }) }
       if (path === '/api/ack') { G.ack(me, Number(b.slot)); return json({ ok: true }) }
+      // One device at a time answers for a team; the others follow along.
+      const drives = () => { if (me.role !== 'team' || me.driver === w!.s.token) return; need(run('UPDATE people SET driver=? WHERE id=? AND (driver IS NULL OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=driver))', w!.s.token, me.id).changes, 'Another device is answering for your team.') }
+      if (path === '/api/draft') { need(me.role === 'team', 'Teams only', 403); drives(); G.saveDraft(me, Number(b.slot), String(b.text ?? '')); return json({ ok: true }) }
       const ik = r.headers.get('idempotency-key'); need(ik && ik.length <= 64, 'Missing idempotency key', 400)
       const key = `${me.id}:${path}:${ik}`, seen = one('SELECT res FROM idem WHERE k=?', key); if (seen) return json(JSON.parse(seen.res))
       const act = staffRoute ? path.slice('/api/admin/'.length) : ''
       const res = await withActor(actor, () => {
         if (staffRoute) { need(Object.hasOwn(G.ADMIN, act), 'Not found', 404); return G.ADMIN[act](b, me) }
-        if (path === '/api/bid') return G.placeBid(me, { target: Number(b.target), amount: Number(b.amount), salt: b.salt, nonce: Number(b.nonce), sig: b.sig })
+        if (path === '/api/bid') return G.placeBid(me, { target: Number(b.target), amount: Number(b.amount), salt: b.salt, nonce: Number(b.nonce), sig: b.sig }, w!.s)
         if (path === '/api/coi') { need(Array.isArray(b.ids), 'Bad request', 400); return G.declareCoi(me, b.ids.map(Number)) }
         need(me.role === 'team', 'Teams only', 403)
+        if (path === '/api/drive') { run('UPDATE people SET driver=? WHERE id=?', w!.s.token, me.id); audit('seat.device', me.name); return changed() }
+        drives()
         if (path === '/api/hunt/start') return G.r1Start(me)
         if (path === '/api/hunt/answer') return G.r1Answer(me, Number(b.clue), String(b.text ?? ''))
         if (path === '/api/answer') return G.submitAnswer(me, Number(b.slot), String(b.text ?? ''))

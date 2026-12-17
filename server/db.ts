@@ -28,7 +28,20 @@ CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT
 CREATE TRIGGER IF NOT EXISTS snap_no_update BEFORE UPDATE ON snapshots BEGIN SELECT RAISE(ABORT,'snapshots are immutable'); END;
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, status TEXT DEFAULT 'pending', hash TEXT, error TEXT, at INTEGER);
 CREATE TABLE IF NOT EXISTS idem(k TEXT PRIMARY KEY, res TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS members(did TEXT PRIMARY KEY, person INTEGER NOT NULL, address TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, person INTEGER NOT NULL, did TEXT, address TEXT, at INTEGER NOT NULL, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS drafts(slot INTEGER, team INTEGER, text TEXT NOT NULL, PRIMARY KEY(slot,team));
 `)
+// Databases from before these columns existed are upgraded in place.
+const column = (t: string, c: string, type: string, fill?: string) => { if ((db.query(`PRAGMA table_info(${t})`).all() as any[]).some(x => x.name === c)) return; db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`); if (fill) db.exec(fill) }
+db.transaction(() => {
+  // One seat can have several accounts and devices; people.did stays the account that took the seat.
+  column('people', 'bot', 'INTEGER NOT NULL DEFAULT 0', `UPDATE people SET bot=1 WHERE bot_key IS NOT NULL;
+    INSERT OR IGNORE INTO members SELECT did,id,address FROM people WHERE did IS NOT NULL AND bot=0;
+    INSERT OR IGNORE INTO sessions SELECT session,id,did,address,coalesce(last_seen,0),coalesce(last_seen,0) FROM people WHERE session IS NOT NULL;
+    UPDATE people SET session=NULL`)
+  column('people', 'driver', 'TEXT'); column('people', 'r1_wrong', 'INTEGER NOT NULL DEFAULT 0'); column('people', 'r1_wait', 'INTEGER'); column('people', 'r1_hint', 'TEXT'); column('slots', 'auto_error', 'TEXT')
+})()
 export const all = <T = any>(sql: string, ...p: any[]) => db.query(sql).all(...p) as T[]
 export const one = <T = any>(sql: string, ...p: any[]) => db.query(sql).get(...p) as T | null
 export const run = (sql: string, ...p: any[]) => db.query(sql).run(...p)
