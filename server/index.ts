@@ -62,7 +62,7 @@ async function join(r: Request, b: any) {
     if (b.portal && b.portal !== p.role) throw new Err(409, `That is a ${p.role} code. Use the ${p.role} portal instead.`, { portal: p.role })
     need(!one('SELECT 1 FROM members WHERE address=?', address), 'This wallet already belongs to another seat.')
     const open = !p.did || p.bot
-    need(open || p.role === 'team', 'This code has already been used. Ask an organiser to reset it.')
+    need(open || p.role === 'team', 'This seat is already in use. Sign in with the same email you used before, or ask an organiser to reset the code.')
     run('INSERT INTO members VALUES(?,?,?)', did, p.id, address)
     // Taking a simulated seat after budgets froze keeps the wallet that already holds its credits.
     if (open && p.bot && p.wallet != null) run('UPDATE people SET did=?, bot=0, coi_declared=0 WHERE id=?', did, p.id)
@@ -112,8 +112,8 @@ const server = Bun.serve({
         if (path === '/api/state') { run('UPDATE people SET last_seen=? WHERE id=?', Date.now(), me.id); run('UPDATE sessions SET seen=? WHERE token=?', Date.now(), w!.s.token); return json(G.playerView(me, w!.s)) }
         if (path === '/api/admin/state') return json(G.adminView(me))
         if (path === '/api/admin/export') { withActor({ actor: me.name, device: ipOf(r, s) }, () => audit('export', 'event')); return json(G.exportAll(), 200, { 'content-disposition': 'attachment; filename="crisis-room.json"' }) }
-        const m = path.match(/^\/api\/resource\/(\d+)$/)
-        if (m) { const f = G.clueResource(me, Number(m[1])); return new Response(f.body, { headers: { 'content-type': f.type, 'content-disposition': `attachment; filename="${f.name}"`, 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } }) }
+        const m = path.match(/^\/api\/resource\/(\d+)(?:\/(\d+))?$/)
+        if (m) { const f = G.clueResource(me, Number(m[1]), Number(m[2] ?? 0)); return new Response(f.body, { headers: { 'content-type': f.type, 'content-disposition': `attachment; filename="${f.name}"`, 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } }) }
         throw new Err(404, 'Not found')
       }
       need(r.method === 'POST', 'Not found', 404)

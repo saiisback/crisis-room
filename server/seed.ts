@@ -1,4 +1,6 @@
 import { randomInt } from 'crypto'
+import { existsSync, readFileSync } from 'fs'
+import { resolve, sep } from 'path'
 import { one, run, get, set, all } from './db'
 import { BANK, QUESTIONS, generic } from './questions'
 const AB = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
@@ -16,7 +18,7 @@ export const DOMAINS: Domain[] = [
     numbers: [['Meals a day', '7,200'], ['Offices', '190'], ['Gross margin', '34%'], ['Cash runway', '9 months']], growth: [15, 21, 26, 34, 33, 42] },
 ]
 export const DEFAULTS = {
-  K: 6, top: 10, floor: 8000, lowFloor: 2700, startBy: 120, s1: 5, s2: 3, window: 300, judgeWallet: 10_000, model: 'claude-opus-5-5', scorer: 'auto' as 'auto' | 'claude' | 'manual' | 'rehearsal',
+  K: 6, r2: 30, top: 10, floor: 8000, lowFloor: 2700, startBy: 120, s1: 5, s2: 3, window: 300, judgeWallet: 10_000, model: 'claude-opus-5-5', scorer: 'auto' as 'auto' | 'claude' | 'manual' | 'rehearsal',
   weights: { accuracy: .5, creativity: .3, conciseness: .2 },
   judgePrompt: `You score one answer from a business crisis simulation. Give accuracy, creativity and conciseness from 0 to 10 in steps of 0.5.
 Accuracy: correct, relevant to the domain and crisis, realistic and feasible. Creativity: original, specific, differentiated. Conciseness: direct, well reasoned, no filler.
@@ -32,7 +34,7 @@ export const cfg = (): Cfg => ({ ...DEFAULTS, ...get('cfg', {}) })
 const CLUE1 = 'The first memo of the day says more than it seems to. Under the title, read the first letter of every line from top to bottom.'
 export function seed() {
   run('UPDATE clues SET text=? WHERE text=?', CLUE1, 'The first memo of the day is missing one word on every line. Read the first letters down the page.')
-  if (one('SELECT 1 FROM people')) return
+  if (one('SELECT 1 FROM people')) return extra()
   const p = (role: string, name: string, domain: string | null, c = code()) => run('INSERT INTO people(role,name,domain,code) VALUES(?,?,?,?)', role, name, domain, c)
   ;['Northstar', 'Redline', 'Keystone', 'Daybreak', 'Ironwood', 'Skylark', 'Copperfield', 'Tidewater'].forEach((n, i) => p('team', n, DOMAINS[i % 4].key))
   ;['Judge A', 'Judge B', 'Judge C'].forEach(n => p('judge', n, null))
@@ -45,15 +47,28 @@ export function seed() {
     ['All clear', 'I am announced before I am solved, managed but never planned, and I am the name on this door. One word.', 'crisis', null],
   ]
   clues.forEach((c, i) => run('INSERT INTO clues(ord,title,text,answer,resource) VALUES(?,?,?,?,?)', i, ...c))
-  set('phase', 'not_started'); set('cfg', {}); set('epoch', 1)
+  set('phase', 'not_started'); set('cfg', {}); set('epoch', 1); extra()
 }
-export const domainsInUse = (): string[] => all(`SELECT DISTINCT domain FROM people WHERE role='team' ORDER BY domain`).map(r => r.domain)
+/** The organisers' own clues and their files live beside the database, outside the repo, so the answers stay private. */
+const PACK = resolve(process.env.DATA_DIR ?? 'data', 'round1')
+function extra() {
+  if (!existsSync(`${PACK}/clues.json`)) return
+  const list = JSON.parse(readFileSync(`${PACK}/clues.json`, 'utf8')) as { title: string; text: string; answer: string; files?: string[] }[]
+  for (const c of list) {
+    const files = c.files?.join(',') || null, old = one('SELECT id FROM clues WHERE title=?', c.title)
+    if (old) run('UPDATE clues SET text=?, answer=?, resource=? WHERE id=?', c.text, c.answer, files, old.id)
+    else run('INSERT INTO clues(ord,title,text,answer,resource) VALUES((SELECT coalesce(max(ord),0)+1 FROM clues),?,?,?,?)', c.title, c.text, c.answer, files)
+  }
+}
+export const domainsInUse = (): string[] => all(`SELECT DISTINCT domain FROM people WHERE role='team' AND r2=1 ORDER BY domain`).map(r => r.domain)
 export const domain = (k: string): Domain => DOMAINS.find(d => d.key === k) ?? { key: k, company: `your ${k} company`, context: `You run a growing company in ${k}.`, numbers: [['Customers', '12,000'], ['Cash runway', '10 months'], ['Staff', '60'], ['Monthly churn', '3%']], growth: [10, 14, 19, 25, 30, 36] }
 /** Session 2 starts half way through the bank, so the sessions never share a question. */
 export const template = (k: string, session: number, num: number) => (QUESTIONS[k] ?? generic(k))[session === 1 ? num - 1 : BANK / 2 + num - 1]
 
 // Clue downloads, generated so the repo carries no binaries.
 export function resource(name: string): { body: BodyInit; type: string } | null {
+  const f = resolve(PACK, name)
+  if (f.startsWith(PACK + sep) && existsSync(f)) { const b = Bun.file(f); return { body: b, type: b.type || 'application/octet-stream' } }
   if (name === 'memo.txt') return { type: 'text/plain; charset=utf-8', body: 'INTERNAL MEMO\n\nLate notices went out at eight.\nEvery desk has been told to wait.\nDo not answer calls from the press.\nGather your team in the main hall.\nExpect an update before noon.\nReturn this page to the front desk.\n' }
   if (name === 'building.svg') {
     const F: Record<string, string[]> = { V: ['101', '101', '101', '101', '010'], A: ['010', '101', '111', '101', '101'], U: ['101', '101', '101', '101', '111'], L: ['100', '100', '100', '100', '111'], T: ['111', '010', '010', '010', '010'] }
