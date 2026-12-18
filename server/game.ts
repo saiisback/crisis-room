@@ -252,21 +252,22 @@ const setup = () => inPhase('not_started')
 const str = (v: any, max = 200) => { const s = String(v ?? '').trim(); need(s && s.length <= max, 'Fill in every field.', 400); return s }
 const inRange = (v: any, lo: number, hi: number, label: string) => { const n = Number(v); need(Number.isFinite(n) && n >= lo && n <= hi, `${label} must be between ${lo.toLocaleString('en-US')} and ${hi.toLocaleString('en-US')}.`, 400); return n }
 
+function closeR1() {
+    inPhase('r1_live'); const b = r1Board(), min = b[0]?.time ?? 1
+    snap(1, b.map((t, i) => ({ id: t.id, score: R.growth1(min, t.time), rank: i + 1 })))
+    // The fastest teams go on to round 2. The organisers can change the list before session 1 starts.
+    b.forEach((t, i) => run('UPDATE people SET r2=? WHERE id=?', i < cfg().r2 ? 1 : 0, t.id)); go('r1_closed')
+}
 const SCORING = ['weights', 'judgePrompt', 'questionPrompt', 'model', 'scorer'] as const
 const scoringLocked = () => !['not_started', 'r1_live', 'r1_closed'].includes(phase())
 export const ADMIN: Record<string, (b: A, me: Person) => any> = {
-  start_r1() { setup(); need(teams().length >= 2, 'Add at least two teams.'); need(clueList().length, 'Add at least one clue.'); set('r1_opened', now()); set('r1_deadline', now() + cfg().startBy * 1000); go('r1_live') },
+  start_r1() { setup(); need(teams().length >= 2, 'Add at least two teams.'); need(clueList().length, 'Add at least one clue.'); set('r1_opened', now()); set('r1_deadline', now() + cfg().startBy * 1000); set('r1_ends', cfg().r1Minutes ? now() + cfg().r1Minutes * 60_000 : null); go('r1_live') },
   hint_clue(b) { const p = hunting(b.team), t = str(b.text, 300); run('UPDATE people SET r1_hint=? WHERE id=?', t, p.id); audit('clue.hint', p.name, null, { clue: p.r1_index + 1, hint: t }); changed() },
   skip_clue(b) {
     const p = hunting(b.team), why = reason(b)
     run('UPDATE people SET r1_start=r1_start-? WHERE id=?', SKIP_PENALTY, p.id); audit('clue.skip', p.name, { clue: p.r1_index + 1 }, { penalty: '3 minutes' }, why); advance(p, clueList().length)
   },
-  close_r1() {
-    inPhase('r1_live'); const b = r1Board(), min = b[0]?.time ?? 1
-    snap(1, b.map((t, i) => ({ id: t.id, score: R.growth1(min, t.time), rank: i + 1 })))
-    // The fastest teams go on to round 2. The organisers can change the list before session 1 starts.
-    b.forEach((t, i) => run('UPDATE people SET r2=? WHERE id=?', i < cfg().r2 ? 1 : 0, t.id)); go('r1_closed')
-  },
+  close_r1() { closeR1() },
   select_r2(b) {
     inPhase('r1_closed'); const ids: number[] = b.ids
     need(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(i => person(i)?.role === 'team'), 'Bad selection', 400); need(ids.length >= 2, 'At least two teams must go to round 2.', 400)
@@ -282,14 +283,17 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
   start_s2() { inPhase('qualified'); makeSlots(2, cfg().s2, [...new Set(teams().filter(t => t.qualified).map(t => t.domain as string))]); go('s2_live'); for (const s of all('SELECT * FROM slots WHERE session=2 AND num=1')) void generate(s) },
   lock_s2(b) {
     inPhase('s2_live'); noneLive(2)
-    const floor = b.floor == null ? cfg().floor : inRange(b.floor, 6000, 10_000, 'The floor'), xs = active().map(t => { const v = xp(t.id); return { id: t.id, xp: v.x, time: v.t, qualified: !!t.qualified } })
-    const out = R.normalize(xs, floor, cfg().lowFloor, cfg().top)
+    const floor = b.floor == null ? cfg().floor : inRange(b.floor, 6000, 10_000, 'The floor'), every = active().map(t => { const v = xp(t.id); return { id: t.id, xp: v.x, time: v.t, qualified: !!t.qualified } })
+    // Only the chosen teams pitch and invest in round 3. Without a choice it is the best of round 2.
+    const best = [...every].sort((a, c) => +c.qualified - +a.qualified || c.xp - a.xp || a.time - c.time || a.id - c.id).slice(0, cfg().r3).map(x => x.id), ids: number[] = b.ids ?? best
+    need(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(i => every.some(x => x.id === i)), 'Bad selection', 400); need(ids.length >= 2, 'At least two teams must go to round 3.', 400)
+    const xs = every.filter(x => ids.includes(x.id)), out = R.normalize(xs, floor, cfg().lowFloor, cfg().top), scores = R.normalize(every, floor, cfg().lowFloor, cfg().top)
     for (const o of out) { need(o.budget >= 0 && o.budget <= R.CAP && (o.best ? o.budget >= floor : o.budget < 6000), 'Budget invariant failed', 500); run('UPDATE people SET wallet=?, remaining=? WHERE id=?', o.budget, o.budget, o.id) }
     run(`UPDATE people SET wallet=?, remaining=? WHERE role='judge'`, cfg().judgeWallet, cfg().judgeWallet)
-    const order = [...out].sort((a, c) => c.score - a.score || xs.find(x => x.id === c.id)!.xp - xs.find(x => x.id === a.id)!.xp)
-    snap(2, order.map((o, i) => ({ id: o.id, score: o.score, rank: i + 1 })))
+    const by = (l: typeof out) => [...l].sort((a, c) => c.score - a.score || every.find(x => x.id === c.id)!.xp - every.find(x => x.id === a.id)!.xp), order = by(out)
+    snap(2, by(scores).map((o, i) => ({ id: o.id, score: o.score, rank: i + 1 })))
     ;[...order].reverse().forEach((o, i) => run('UPDATE people SET pitch_order=? WHERE id=?', i, o.id))
-    audit('budgets.freeze', 'round 3', { top: cfg().top, floor }, out.map(o => ({ team: nameOf(o.id), budget: o.budget })))
+    audit('budgets.freeze', 'round 3', { top: cfg().top, floor, teams: ids.length }, out.map(o => ({ team: nameOf(o.id), budget: o.budget })))
     C.enqueue('deploy'); fund(investors().map(i => i.id)); go('s2_locked')
   },
   start_r3() { inPhase('s2_locked'); need(pitches().length >= 2, 'At least two teams must pitch.'); go('r3_live') },
@@ -393,7 +397,7 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
   save_cfg(b, me) {
     const o = cfg(), n: any = {}, locked = SCORING.filter(k => b[k] != null && JSON.stringify(b[k]) !== JSON.stringify(o[k]))
     need(!locked.length || !scoringLocked(), 'Scoring settings are locked once session 1 starts, so every answer is judged the same way.')
-    const range: Record<string, [number, number, string]> = { K: [1, 50, 'Qualifiers'], r2: [2, 500, 'Teams in round 2'], top: [1, 50, 'The number of top-budget teams'], floor: [6000, 10000, 'The lowest top budget'], lowFloor: [0, 3000, 'The lowest budget for other teams'], startBy: [0, 900, 'The time to start the hunt'], s1: [1, 7, 'Session 1 questions'], s2: [1, 7, 'Session 2 questions'], window: [15, 1800, 'The answer window'], judgeWallet: [2700, 15000, 'The judge wallet'] }
+    const range: Record<string, [number, number, string]> = { K: [1, 50, 'Qualifiers'], r2: [2, 500, 'Teams in round 2'], top: [1, 50, 'The number of top-budget teams'], floor: [6000, 10000, 'The lowest top budget'], lowFloor: [0, 3000, 'The lowest budget for other teams'], startBy: [0, 900, 'The time to start the hunt'], r1Minutes: [0, 240, 'The length of round 1'], r3: [2, 50, 'Teams in round 3'], s1: [1, 7, 'Session 1 questions'], s2: [1, 7, 'Session 2 questions'], window: [15, 1800, 'The answer window'], judgeWallet: [2700, 15000, 'The judge wallet'] }
     for (const k in range) if (b[k] != null) n[k] = Math.round(inRange(b[k], ...range[k]))
     if (n.lowFloor) need(n.lowFloor % 100 === 0, 'The lowest budget must be a multiple of 100.', 400)
     need((n.s1 ?? o.s1) + (n.s2 ?? o.s2) <= BANK, `There are ${BANK} questions per domain, so the two sessions can have ${BANK} at most.`, 400)
@@ -415,7 +419,7 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
       for (const t of ['slots', 'prompts', 'answers', 'bids', 'snapshots', 'approvals', 'jobs', 'idem', 'drafts']) run(`DELETE FROM ${t}`)
       run(`UPDATE people SET r2=1,r1_index=0,r1_start=NULL,r1_finish=NULL,qualified=0,wallet=NULL,remaining=NULL,coi='[]',coi_declared=0,pitch_order=NULL,pitch_state='queued',tiebreak=NULL,r1_wrong=0,r1_wait=NULL,r1_hint=NULL`)
       run(`UPDATE people SET bot_key=NULL, address=(SELECT address FROM members WHERE did=people.did) WHERE bot=0 AND bot_key IS NOT NULL`)
-      for (const k of ['contract', 'results', 'result_tx', 'chain_match', 'pitch_closing', 's1_rank', 'r1_deadline', 'r1_opened']) run('DELETE FROM kv WHERE k=?', k)
+      for (const k of ['contract', 'results', 'result_tx', 'chain_match', 'pitch_closing', 's1_rank', 'r1_deadline', 'r1_opened', 'r1_ends']) run('DELETE FROM kv WHERE k=?', k)
       set('epoch', get('epoch', 1) + 1); audit('event.reset', 'event', phase(), 'not_started'); set('phase', 'not_started')
     })(); changed()
   },
@@ -426,6 +430,9 @@ export function tick() {
   withActor({ actor: 'system', device: 'timer' }, () => {
     // Teams that have not opened the first clue by the deadline start on it, so nobody gains by waiting for answers.
     const by = get('r1_deadline', 0)
+    // Round 1 has a fixed length: it closes by itself, finished or not.
+    const ends = get('r1_ends', null)
+    if (ends && t >= ends && phase() === 'r1_live') { audit('round1.time_up', 'round 1', null, `${cfg().r1Minutes} minutes`); closeR1() }
     if (by && t >= by && phase() === 'r1_live' && run(`UPDATE people SET r1_start=? WHERE role='team' AND r1_start IS NULL`, by).changes) changed()
     for (const s of all(`SELECT * FROM slots WHERE state='armed' AND auto_at<=?`, t)) try { reveal(s) } catch (e) { run(`UPDATE slots SET state='draft', auto_at=NULL, auto_error=? WHERE id=?`, (e as Error).message, s.id); audit('question.auto_failed', `S${s.session} Q${s.num} ${s.domain}`, null, (e as Error).message); changed() }
     for (const s of all(`SELECT * FROM slots WHERE state='live' AND closes_at+${GRACE}<?`, t)) lockSlot(s)
@@ -451,7 +458,7 @@ const published = () => !['not_started', 'r1_live', 'r1_closed', 's1_live', 's1_
 export function publicView() {
   const ph = phase(), live = pitches().find(t => ['open', 'closing'].includes(t.pitch_state)), next = pitches().find(t => t.pitch_state === 'queued')
   return {
-    now: now(), phase: ph, epoch: get('epoch'), adaptive: ai.scorer() === 'claude', r1Deadline: ph === 'r1_live' ? get('r1_deadline', null) : null, r1Opened: get('r1_opened', null), everyoneInvests: cfg().lowFloor >= 1700, chain: chainView(), clues: clueList().length, growth: growth(),
+    now: now(), phase: ph, epoch: get('epoch'), adaptive: ai.scorer() === 'claude', r1Deadline: ph === 'r1_live' ? get('r1_deadline', null) : null, r1Opened: get('r1_opened', null), r1Ends: ph === 'r1_live' ? get('r1_ends', null) : null, everyoneInvests: cfg().lowFloor >= 1700, chain: chainView(), clues: clueList().length, growth: growth(),
     r1: ['r1_live', 'r1_closed'].includes(ph) ? r1Board().map((t, i) => ({ ...t, rank: i + 1, r2: !!person(t.id).r2 })) : null,
     // Ranks only. Raw XP never leaves the admin view.
     s1: published() ? s1Ranking().map((t, i) => ({ id: t.id, name: t.name, rank: i + 1, qualified: !!person(t.id).qualified })) : null,
