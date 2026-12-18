@@ -5,6 +5,12 @@ import { useLive } from './api'
 import { dur, Growth, nth, Podium, Timer } from './ui'
 import { Elapsed, Hive, Track, type Cell, type Leg } from './kit'
 const AT: Record<string, number> = { not_started: -1, r1_live: 0, r1_closed: 0, s1_live: 1, s1_closed: 1, qualified: 1, s2_live: 1, s2_locked: 1, published: 3 }
+/** A team name sized to fit the leg it sits in. One word shrinks; several words take two even lines. */
+function Fit({ name }: { name: string }) {
+  const w = name.trim().split(/\s+/), cut = w.map((_, i) => [w.slice(0, i).join(' '), w.slice(i).join(' ')]).slice(1).sort((a, b) => Math.max(a[0].length, a[1].length) - Math.max(b[0].length, b[1].length))[0]
+  const two = cut && name.length > 10, n = Math.max(6, ...(two ? cut : [name]).map(x => x.length))
+  return <span className="fit" style={{ '--n': n } as any}>{two ? <>{cut[0]}<br />{cut[1]}</> : name}</span>
+}
 function Code({ url }: { url: string }) { const [svg, set] = useState(''); useEffect(() => { void QR.toString(url, { type: 'svg', margin: 1, color: { dark: '#07131f', light: '#ffffff' } }).then(set) }, [url]); return <div className="qr" role="img" aria-label={`QR code for ${url}`} dangerouslySetInnerHTML={{ __html: svg }} /> }
 export function Screen() {
   const { state: s } = useLive('public')
@@ -16,7 +22,7 @@ export function Screen() {
   const legs: Leg[] = [
     { name: 'Hunt', icon: MagnifyingGlass, state: st(0), of: n, done: at > 0 ? n : fin, label: at === 0 ? p === 'r1_live' ? s.r1Ends ? 'Time left in the treasure hunt' : 'The treasure hunt is on' : 'The hunt is closed' : 'Treasure hunt', big: p === 'r1_live' ? s.r1Ends ? <Timer to={s.r1Ends} /> : isFinite(first) ? <Elapsed from={first} /> : '0:00' : 'Hunt', count: at > 0 ? 'Complete' : undefined },
     { name: 'Crisis', icon: Fire, state: st(1), of: q?.total || 1, done: at > 1 ? q?.total || 1 : (q ? q.num ?? Math.min(...q.domains.map((d: any) => d.num)) : at === 1 ? 1 : 0), label: q ? q.live ? q.together ? 'Every team answers about its own business' : 'Each business is on its own clock' : q.scoring ? 'Scoring the answers' : q.num !== 0 ? 'The next crisis is coming' : 'The first crisis is coming' : 'Business crisis', big: q?.closes_at ? <Timer to={q.closes_at} /> : q?.live ? 'Live' : q ? 'Stand by' : 'Crisis', count: at > 1 ? 'Complete' : q ? undefined : ' ' },
-    { name: 'Pitch', icon: HandCoins, state: st(2), of: s.pitches?.length || 1, done: at > 2 ? s.pitches?.length || 1 : sealed, label: on ? on.state === 'closing' ? 'Bidding is closing' : 'Bidding is open' : at === 2 ? next ? 'Up next' : 'All bids are in' : 'Pitch and invest', big: at === 2 && (on ?? next) ? (on ?? next).name : 'Pitch', count: at > 2 ? 'Complete' : at === 2 ? undefined : ' ' }]
+    { name: 'Pitch', icon: HandCoins, state: st(2), of: s.pitches?.length || 1, done: at > 2 ? s.pitches?.length || 1 : sealed, label: on ? on.state === 'closing' ? 'Bidding is closing' : 'Bidding is open' : at === 2 ? next ? 'Up next' : 'All bids are in' : 'Pitch and invest', big: at === 2 && (on ?? next) ? <Fit name={(on ?? next).name} /> : 'Pitch', count: at > 2 ? 'Complete' : at === 2 ? undefined : ' ' }]
   const teams = (f: (t: any) => Partial<Cell>) => <Hive cells={(['r1_live', 's1_live', 's2_live'].includes(p) ? field : s.teams).map((t: any) => ({ ...t, ...f(t) }))} />
   const body = () => {
     switch (p) {
