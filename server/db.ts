@@ -40,7 +40,7 @@ db.transaction(() => {
     INSERT OR IGNORE INTO members SELECT did,id,address FROM people WHERE did IS NOT NULL AND bot=0;
     INSERT OR IGNORE INTO sessions SELECT session,id,did,address,coalesce(last_seen,0),coalesce(last_seen,0) FROM people WHERE session IS NOT NULL;
     UPDATE people SET session=NULL`)
-  column('people', 'driver', 'TEXT'); column('people', 'r1_wrong', 'INTEGER NOT NULL DEFAULT 0'); column('people', 'r1_wait', 'INTEGER'); column('people', 'r1_hint', 'TEXT'); column('slots', 'auto_error', 'TEXT'); column('people', 'r2', 'INTEGER NOT NULL DEFAULT 1')
+  column('people', 'driver', 'TEXT'); column('people', 'r1_wrong', 'INTEGER NOT NULL DEFAULT 0'); column('people', 'r1_wait', 'INTEGER'); column('people', 'r1_hint', 'TEXT'); column('slots', 'auto_error', 'TEXT'); column('people', 'r2', 'INTEGER NOT NULL DEFAULT 1'); column('people', 'wild', 'INTEGER')
 })()
 export const all = <T = any>(sql: string, ...p: any[]) => db.query(sql).all(...p) as T[]
 export const one = <T = any>(sql: string, ...p: any[]) => db.query(sql).get(...p) as T | null

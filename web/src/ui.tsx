@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Crown } from '@phosphor-icons/react'
 import { useNow } from './api'
 import { domainIcon, Hex } from './kit'
-export const ec = (n: number) => n.toLocaleString('en-US')
+export const ec = (n?: number | null) => (n ?? 0).toLocaleString('en-US')
 export const nth = (n: number) => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')
 export const dur = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
 export const Timer = ({ from, to }: { from?: number; to?: number }) => { const n = useNow(); const left = to ? to - n : 0; return <span className={'num timer' + (to && left < 15_000 ? ' hot' : '')}>{dur(to ? left : n - from!)}</span> }
@@ -43,7 +43,7 @@ export const Tx = ({ chain, hash, children }: { chain: any; hash?: string | null
 export const Contract = ({ chain }: { chain: any }) => chain.contract ? <a href={`${chain.explorer}/address/${chain.contract}`} target="_blank" rel="noreferrer">Contract on {chain.name}</a> : null
 export function Podium({ r, me, teams }: { r: any; me?: number; teams?: any[] }) {
   const title = ['Champion', 'Runner-up', 'Second runner-up'], top = r.ranked[0]?.total || 1
-  return <div className="podium"><ol>{r.ranked.slice(0, 3).map((t: any, i: number) => { const I = domainIcon(teams?.find(x => x.id === t.id)?.domain); return <li key={t.id} className={`place p${i + 1}` + (t.id === me ? ' mine' : '')}><Hex tone={i ? 'white' : 'mint'} pick={!i} ring={i ? t.total / top : undefined}>{i ? <I weight="fill" aria-hidden /> : <Crown weight="fill" aria-hidden />}<b className="num">{nth(i + 1)}</b></Hex><h2>{t.name}</h2><p>{title[i]}</p><p className="num score">{t.total.toFixed(2)}</p></li> })}</ol>
+  return <div className="podium"><ol>{r.ranked.slice(0, 3).map((t: any, i: number) => { const I = domainIcon(teams?.find(x => x.id === t.id)?.domain); return <li key={t.id} className={`place p${i + 1}` + (t.id === me ? ' mine' : '')}><Hex tone={i ? 'white' : 'mint'} pick={!i} ring={i ? t.total / top : undefined}>{i ? <I weight="fill" aria-hidden /> : <Crown weight="fill" aria-hidden />}<b className="num">{nth(i + 1)}</b></Hex><h2 style={{ '--n': Math.max(5, ...t.name.split(/\s+/).map((w: string) => w.length)) } as any}>{t.name}</h2><p>{title[i]}</p><p className="num score">{t.total.toFixed(2)}</p></li> })}</ol>
     {r.ranked.length > 3 && <ol className="rest">{r.ranked.slice(3).map((t: any, i: number) => <li key={t.id}><span className="num">{nth(i + 4)}</span> <b>{t.name}</b> <span className="num">{t.total.toFixed(2)}</span></li>)}</ol>}
     {r.investors[0] && <p className="investor"><b>Best Investor: {r.investors[0].name}</b> backed {r.investors[0].backed} teams.</p>}</div>
 }

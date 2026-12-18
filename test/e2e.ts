@@ -111,17 +111,30 @@ await until(async () => (await A()).slots.filter((s: any) => s.session === 2).ev
 await play(1, Q, 2)
 ok((await N[0].req('/api/answer', { slot: (await A()).slots.find((s: any) => s.session === 2).id, text })).s === 403, 'non-qualifier answer rejected by the server')
 ok((await ad.req('/api/admin/lock_s2', { ids: [T[0].id] })).s === 400, 'round 3 needs at least two chosen teams')
+console.log('Wild cards'); const Wd: Client[] = []
+const wild = async (name: string) => { const p = (await A()).people.find((p: any) => p.name === name), c = new Client(); c.id = p.id; ok((await c.join(p.code)).s === 200, `${name} joins with its code`); Wd.push(c); return c }
+await do_('save_wild', { name: 'Comeback', budget: 5000 }); const w1 = await wild('Comeback')
+{ const st = await w1.state(); ok(st.me.wild === 5000 && !st.me.cut && !st.questions.length && !st.invest && !st.business, 'a wild card waits for round 3 with the credits the organisers chose') }
+ok((await ad.req('/api/admin/save_wild', { name: 'Odd', budget: 5050 })).s === 400 && (await ad.req('/api/admin/save_wild', { name: 'Big', budget: 15100 })).s === 400, 'wild card credits are 0 to 15,000 in steps of 100')
+{ const n = (await N[0].state()).me.name; await do_('save_wild', { name: ` ${n.toUpperCase()} `, budget: 3000 }); ok((await N[0].state()).me.wild === 3000 && (await A()).people.filter((p: any) => p.role === 'team').length === 9, 'a team already in the event comes back as a wild card with the login it has')
+  await do_('remove_wild', { id: N[0].id }); ok((await N[0].state()).me.wild == null, 'taking the wild card away leaves that team where it stood') }
+await do_('save_wild', { name: 'Typo', budget: 100 }); { const id = (await A()).people.find((p: any) => p.name === 'Typo').id; await do_('remove_wild', { id }); ok(!(await A()).people.some((p: any) => p.id === id), 'a wild card made by mistake can be removed') }
 await do_('lock_s2'); a = await A()
+ok(a.people.find((p: any) => p.id === w1.id).wallet === 5000 && a.pitches.at(-1).id === w1.id && a.pitches.length === 9, 'the wild card gets its credits and pitches last')
+ok((await ad.req('/api/admin/save_wild', { id: w1.id, name: 'Comeback', budget: 6000 })).s === 409, 'credits already sent to a wallet cannot change')
+await do_('save_wild', { id: w1.id, name: 'Comeback Kids', budget: 5000 }); ok((await w1.state()).me.name === 'Comeback Kids', 'a wild card can still be renamed')
 const w = (id: number) => a.people.find((p: any) => p.id === id).wallet
 ok(Math.max(...top.map(w)) === 15000 && T.every(t => w(t.id) >= 8000 && w(t.id) <= 15000) && Math.min(...T.map(t => w(t.id))) === 8000, `budgets ${T.map(t => w(t.id)).join(', ')}`)
 
 console.log('Round 3'); await until(async () => { const q = (await A()).queue; return q.done === 2 && q.total === 2 }, 'contract deployed and EC minted on testnet')
-const order = (await A()).pitches.map((p: any) => p.id).slice(0, 4); await do_('pitch_order', { ids: order }); await do_('start_r3')
+await do_('save_wild', { name: 'Latecomer', budget: 2700 }); const w2 = await wild('Latecomer')
+await until(async () => { const q = (await A()).queue; return q.done === 3 && q.total === 3 && (await w2.state()).invest?.funded && (await w1.state()).invest?.funded }, 'a wild card added after the freeze is funded once, when it signs in')
+const order = [...(await A()).pitches.map((p: any) => p.id).slice(0, 3), w1.id]; await do_('pitch_order', { ids: order }); await do_('start_r3')
 await do_('bots', { on: true }); await until(async () => (await A()).people.find((p: any) => p.name === 'Judge C').bot, 'a simulated judge fills the empty seat')
 const rich = T.find(t => w(t.id) === 15000)!, rejects = async (r: any, s: number, m: string) => ok((await r).s === s, m)
 await J[0].req('/api/coi', { ids: [order[3]] }); for (const j of J.slice(1, 2)) await j.req('/api/coi', { ids: [] })
 for (const [i, tid] of order.entries()) {
-  const self = T.find(t => t.id === tid)!
+  const self = [...T, ...Wd].find(t => t.id === tid)!
   if (i === 1) { srv.kill(); await srv.exited; srv = boot(); await up(); ok((await A()).phase === 'r3_live', 'event survives a server restart') }
   await do_('open_bidding', { team: tid })
   if (i === 0) {
@@ -131,7 +144,7 @@ for (const [i, tid] of order.entries()) {
   if (i === 1) { const c = codes.find(p => p.name === 'Judge C'); await do_('bots', { on: false }); ok((await J[2].join(c.code)).s === 200, 'a person takes over a simulated judge during round 3'); await J[2].req('/api/coi', { ids: [] }); ok((await J[2].state()).pitches.length === 4, 'the judge sees the pitching teams') }
   if (w(self.id) >= 1700) await rejects(self.bid(tid, 500), 403, 'self-investment')
   if (i === 3) await rejects(J[0].bid(tid, 500), 403, 'judge recused by COI')
-  for (const [n, p] of [...T, ...J].entries()) {
+  for (const [n, p] of [...T, ...J, ...Wd].entries()) {
     if (p === J[2] && !i) { await until(async () => (await A()).people.find((x: any) => x.name === 'Judge C').backed === 1, 'the simulated judge bids'); continue }
     if (p === self || (p === J[0] && i === 3)) continue
     const inv = (await p.state()).invest; if (!inv.canBid) continue
@@ -150,6 +163,7 @@ for (const [i, tid] of order.entries()) {
 ok((await A()).phase === 'r3_revealed' && (await T[7].state()).standing[0].judgeEC > 0, 'the round ends by itself and every team sees the totals')
 await until(async () => (await A()).final.chainMatch === true, 'every bid opened on chain and the totals match')
 a = await A(); ok(a.final.bids.some((b: any) => b.investor === 'Judge C' && b.target === order[1]), 'the judge who took over is in the log')
+ok(a.final.bids.some((b: any) => b.investor === 'Latecomer') && a.final.bids.some((b: any) => b.investor === 'Comeback Kids') && a.final.ranked.find((r: any) => r.id === w1.id).teamEC > 0, 'wild cards invest and are invested in')
 const v = a.final.bids[0]; await do_('request', { kind: 'void_bid', payload: { id: v.id }, reason: 'pact reported' }); await do_('decide', { id: (await A()).approvals[0].id, approve: true }, su)
 await until(async () => { const b = (await A()).final.bids.find((b: any) => b.id === v.id); return b.voided && !b.pending }, 'bid voided and refunded on chain')
 await do_('request', { kind: 'reinstate_bid', payload: { id: v.id }, reason: 'cleared' }, su); await do_('decide', { id: (await A()).approvals[0].id, approve: true })
