@@ -17,6 +17,9 @@ const go = (p: Phase) => { const b = phase(); set('phase', p); audit('phase', 'e
 const teams = () => all<Person>(`SELECT * FROM people WHERE role='team' ORDER BY id`)
 /** Teams still in the event after the round 1 cut. */
 const active = () => teams().filter(t => t.r2)
+/** Wild cards go straight to round 3: they pitch, and invest the credits the organisers chose (people.wild). */
+const wilds = () => teams().filter(t => t.wild != null)
+export const WILD = 'Wild card'
 export const person = (id: number) => one<Person>('SELECT * FROM people WHERE id=?', id)
 const nameOf = (id: number) => person(id)?.name ?? `#${id}`
 const snap = (round: number, rows: { id: number; score: number; rank: number }[]) => rows.forEach(r => run('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?)', round, r.id, r.score, r.rank))
@@ -25,6 +28,7 @@ const snap = (round: number, rows: { id: number; score: number; rank: number }[]
 const clueList = () => all('SELECT * FROM clues ORDER BY ord,id')
 export function r1Start(p: Person) {
   inPhase('r1_live'); if (p.r1_start) return
+  need(p.wild == null, 'Wild cards join in round 3.', 403)
   run('UPDATE people SET r1_start=? WHERE id=? AND r1_start IS NULL', now(), p.id); changed()
 }
 export function r1Answer(p: Person, clueId: number, text: string) {
@@ -49,7 +53,7 @@ export function clueResource(p: Person, clueId: number, n = 0) {
   need(f && p.r1_start && i <= p.r1_index, 'Not found', 404)
   return { name, ...f }
 }
-const r1Board = () => teams().map(t => ({ id: t.id, name: t.name, time: t.r1_finish ? t.r1_finish - t.r1_start : null, index: t.r1_index, start: t.r1_start }))
+const r1Board = () => teams().filter(t => t.wild == null || t.r1_start).map(t => ({ id: t.id, name: t.name, time: t.r1_finish ? t.r1_finish - t.r1_start : null, index: t.r1_index, start: t.r1_start }))
   .sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || b.index - a.index || (a.start ?? Infinity) - (b.start ?? Infinity) || a.id - b.id)
 
 /* ───────── Round 2 ───────── */
@@ -147,6 +151,13 @@ const targetsFor = (p: Person) => pitches().filter(t => t.id !== p.id && !coi(p)
 const backed = (id: number) => one('SELECT count(*) n FROM bids WHERE investor=?', id).n as number
 const needs = (p: Person) => Math.max(0, Math.min(Math.min(R.MIN_BACKS, targetsFor(p).length) - backed(p.id), R.affordable(p.remaining ?? 0)))
 const canBid = (p: Person) => !!p.address && R.maxBid(p.remaining ?? 0) >= R.MIN_BID
+const funded = (p: Person) => p.wallet > 0 && !!p.address
+/** Gives a wild card its credits and the last place in the pitch order. False when its credits were already sent: a wallet is only ever funded once. */
+function place(id: number) {
+  const w = person(id); if (funded(w)) return false
+  run('UPDATE people SET wallet=?, remaining=?, pitch_order=coalesce(pitch_order,(SELECT coalesce(max(pitch_order),-1)+1 FROM people)) WHERE id=?', w.wild, w.wild, id); return true
+}
+const drop = (p: Person) => { run('DELETE FROM people WHERE id=?', p.id); for (const t of ['members', 'sessions']) run(`DELETE FROM ${t} WHERE person=?`, p.id); for (const j of all(`SELECT id,coi FROM people WHERE role='judge'`)) run('UPDATE people SET coi=? WHERE id=?', JSON.stringify(JSON.parse(j.coi).filter((x: number) => x !== p.id)), j.id) }
 export function fund(ids: number[]) {
   const ps = ids.map(person).filter(p => p.address && p.wallet > 0)
   if (ps.length) C.enqueue('fund', { who: ps.map(p => p.address), teams: ps.map(p => (p.role === 'team' ? p.id : 0)), amounts: ps.map(p => p.wallet) })
@@ -258,6 +269,7 @@ function closeR1() {
     // The fastest teams go on to round 2. The organisers can change the list before session 1 starts.
     b.forEach((t, i) => run('UPDATE people SET r2=? WHERE id=?', i < cfg().r2 ? 1 : 0, t.id)); go('r1_closed')
 }
+const OPEN: Phase[] = ['not_started', 'r1_live', 'r1_closed', 's1_live', 's1_closed', 'qualified', 's2_live', 's2_locked', 'r3_live']
 const SCORING = ['weights', 'judgePrompt', 'questionPrompt', 'model', 'scorer'] as const
 const scoringLocked = () => !['not_started', 'r1_live', 'r1_closed'].includes(phase())
 export const ADMIN: Record<string, (b: A, me: Person) => any> = {
@@ -270,9 +282,9 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
   close_r1() { closeR1() },
   select_r2(b) {
     inPhase('r1_closed'); const ids: number[] = b.ids
-    need(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(i => person(i)?.role === 'team'), 'Bad selection', 400); need(ids.length >= 2, 'At least two teams must go to round 2.', 400)
+    need(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(i => { const p = person(i); return p?.role === 'team' && p.wild == null }), 'Bad selection', 400); need(ids.length >= 2, 'At least two teams must go to round 2.', 400)
     audit('selection.round2', 'round 2', active().map(t => t.name), ids.map(nameOf))
-    run(`UPDATE people SET r2=0 WHERE role='team'`); for (const id of ids) run('UPDATE people SET r2=1 WHERE id=?', id); changed()
+    run(`UPDATE people SET r2=0 WHERE role='team' AND wild IS NULL`); for (const id of ids) run('UPDATE people SET r2=1 WHERE id=?', id); changed()
   },
   start_s1() {
     inPhase('r1_closed'); need(active().length >= 2, 'At least two teams must go to round 2.'); makeSlots(1, cfg().s1, domainsInUse())
@@ -283,17 +295,18 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
   start_s2() { inPhase('qualified'); makeSlots(2, cfg().s2, [...new Set(teams().filter(t => t.qualified).map(t => t.domain as string))]); go('s2_live'); for (const s of all('SELECT * FROM slots WHERE session=2 AND num=1')) void generate(s) },
   lock_s2(b) {
     inPhase('s2_live'); noneLive(2)
-    const floor = b.floor == null ? cfg().floor : inRange(b.floor, 6000, 10_000, 'The floor'), every = active().map(t => { const v = xp(t.id); return { id: t.id, xp: v.x, time: v.t, qualified: !!t.qualified } })
+    const floor = b.floor == null ? cfg().floor : inRange(b.floor, 6000, 10_000, 'The floor'), every = active().map(t => { const v = xp(t.id); return { id: t.id, xp: v.x, time: v.t, qualified: !!t.qualified } }), W = wilds(), field = every.filter(x => !W.some(w => w.id === x.id))
     // Only the chosen teams pitch and invest in round 3. Without a choice it is the best of round 2.
-    const best = [...every].sort((a, c) => +c.qualified - +a.qualified || c.xp - a.xp || a.time - c.time || a.id - c.id).slice(0, cfg().r3).map(x => x.id), ids: number[] = b.ids ?? best
-    need(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(i => every.some(x => x.id === i)), 'Bad selection', 400); need(ids.length >= 2, 'At least two teams must go to round 3.', 400)
+    const best = [...field].sort((a, c) => +c.qualified - +a.qualified || c.xp - a.xp || a.time - c.time || a.id - c.id).slice(0, cfg().r3).map(x => x.id), ids: number[] = b.ids ?? best
+    need(Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(i => field.some(x => x.id === i)), 'Bad selection', 400); need(ids.length + W.length >= 2, 'At least two teams must go to round 3.', 400)
     const xs = every.filter(x => ids.includes(x.id)), out = R.normalize(xs, floor, cfg().lowFloor, cfg().top), scores = R.normalize(every, floor, cfg().lowFloor, cfg().top)
     for (const o of out) { need(o.budget >= 0 && o.budget <= R.CAP && (o.best ? o.budget >= floor : o.budget < 6000), 'Budget invariant failed', 500); run('UPDATE people SET wallet=?, remaining=? WHERE id=?', o.budget, o.budget, o.id) }
     run(`UPDATE people SET wallet=?, remaining=? WHERE role='judge'`, cfg().judgeWallet, cfg().judgeWallet)
     const by = (l: typeof out) => [...l].sort((a, c) => c.score - a.score || every.find(x => x.id === c.id)!.xp - every.find(x => x.id === a.id)!.xp), order = by(out)
     snap(2, by(scores).map((o, i) => ({ id: o.id, score: o.score, rank: i + 1 })))
     ;[...order].reverse().forEach((o, i) => run('UPDATE people SET pitch_order=? WHERE id=?', i, o.id))
-    audit('budgets.freeze', 'round 3', { top: cfg().top, floor, teams: ids.length }, out.map(o => ({ team: nameOf(o.id), budget: o.budget })))
+    for (const w of W) place(w.id)
+    audit('budgets.freeze', 'round 3', { top: cfg().top, floor, teams: ids.length, wild: W.length }, [...out.map(o => ({ team: nameOf(o.id), budget: o.budget })), ...W.map(w => ({ team: w.name, budget: w.wild, wild: true }))])
     C.enqueue('deploy'); fund(investors().map(i => i.id)); go('s2_locked')
   },
   start_r3() { inPhase('s2_locked'); need(pitches().length >= 2, 'At least two teams must pitch.'); go('r3_live') },
@@ -383,7 +396,33 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
     else { setup(); const role = b.role === 'judge' ? 'judge' : 'team'; run('INSERT INTO people(role,name,domain,code) VALUES(?,?,?,?)', role, name, role === 'team' ? str(b.domain, 40) : null, code()); audit('people.add', name, null, { role, domain: b.domain }) }
     changed()
   },
-  remove_person(b) { setup(); const p = person(b.id); need(p && ['team', 'judge'].includes(p.role), 'Not found', 404); run('DELETE FROM people WHERE id=?', p.id); for (const t of ['members', 'sessions']) run(`DELETE FROM ${t} WHERE person=?`, p.id); for (const j of all(`SELECT id,coi FROM people WHERE role='judge'`)) run('UPDATE people SET coi=? WHERE id=?', JSON.stringify(JSON.parse(j.coi).filter((x: number) => x !== p.id)), j.id); audit('people.remove', p.name); changed() },
+  remove_person(b) { setup(); const p = person(b.id); need(p && ['team', 'judge'].includes(p.role), 'Not found', 404); drop(p); audit('people.remove', p.name); changed() },
+  /** A wild card goes straight to round 3. A new name makes a new team with its own code; the name of a team already in the event brings that team back with the login it has. */
+  save_wild(b) {
+    inPhase(...OPEN); const name = str(b.name, 40), n = Number(b.budget), live = ['s2_locked', 'r3_live'].includes(phase())
+    need(Number.isInteger(n) && n >= 0 && n <= R.CAP && n % R.STEP === 0, 'Equity coins must be between 0 and 15,000, in steps of 100.', 400)
+    const p = b.id ? person(b.id) : one<Person>(`SELECT * FROM people WHERE role='team' AND lower(trim(name))=lower(?)`, name); let id = p?.id
+    need(!b.id || (p?.role === 'team' && p.wild != null), 'Not found', 404)
+    if (!p) { id = Number(run(`INSERT INTO people(role,name,domain,code,r2,wild) VALUES('team',?,?,?,0,?)`, name, WILD, code(), n).lastInsertRowid); audit('wildcard.add', name, null, { budget: n }) }
+    else if (p.wild == null) { need(p.wallet == null, `${p.name} is already in round 3.`); run('UPDATE people SET wild=? WHERE id=?', n, p.id); audit('wildcard.add', p.name, null, { budget: n, already_in_event: true }) }
+    else {
+      need(b.id, `${p.name} is already a wild card.`); need(!one(`SELECT 1 FROM people WHERE role='team' AND lower(trim(name))=lower(?) AND id<>?`, name, p.id), 'Another team already has that name.')
+      need(n === p.wild || !funded(p), 'These credits are already in the team\'s wallet, so the amount cannot change.')
+      run('UPDATE people SET name=?, wild=? WHERE id=?', name, n, p.id); audit('wildcard.edit', p.name, { name: p.name, budget: p.wild }, { name, budget: n })
+    }
+    // After the freeze there is nothing to wait for: the credits go out as soon as the seat has a wallet.
+    if (live && place(id)) fund([id])
+    changed(); return { ok: true, id }
+  },
+  remove_wild(b) {
+    inPhase(...OPEN); const p = person(b.id); need(p?.role === 'team' && p.wild != null, 'Not found', 404)
+    need(!funded(p), `${p.name} already has its credits. Take it out of the pitch order instead.`)
+    need(p.pitch_state === 'queued' && !one('SELECT 1 FROM bids WHERE investor=? OR target=?', p.id, p.id), `${p.name} has already pitched or been invested in.`)
+    audit('wildcard.remove', p.name, { budget: p.wild })
+    // A team made as a wild card is removed. A team that was already in the event goes back to where it stood.
+    if (p.domain === WILD) drop(p); else run('UPDATE people SET wild=NULL, wallet=NULL, remaining=NULL, pitch_order=NULL WHERE id=?', p.id)
+    changed()
+  },
   reset_code(b) {
     const p = person(b.id); need(p && ['team', 'judge'].includes(p.role), 'Not found', 404)
     // Once credits are minted they belong to that wallet, so its account keeps the seat and everyone else has to rejoin.
@@ -417,7 +456,7 @@ export const ADMIN: Record<string, (b: A, me: Person) => any> = {
     need(me.role === 'superadmin', 'Only a superadmin can reset the event.', 403); need(b.confirm === 'RESET', 'Type RESET to confirm.', 400)
     db.transaction(() => {
       for (const t of ['slots', 'prompts', 'answers', 'bids', 'snapshots', 'approvals', 'jobs', 'idem', 'drafts']) run(`DELETE FROM ${t}`)
-      run(`UPDATE people SET r2=1,r1_index=0,r1_start=NULL,r1_finish=NULL,qualified=0,wallet=NULL,remaining=NULL,coi='[]',coi_declared=0,pitch_order=NULL,pitch_state='queued',tiebreak=NULL,r1_wrong=0,r1_wait=NULL,r1_hint=NULL`)
+      run(`UPDATE people SET r2=(wild IS NULL),r1_index=0,r1_start=NULL,r1_finish=NULL,qualified=0,wallet=NULL,remaining=NULL,coi='[]',coi_declared=0,pitch_order=NULL,pitch_state='queued',tiebreak=NULL,r1_wrong=0,r1_wait=NULL,r1_hint=NULL`)
       run(`UPDATE people SET bot_key=NULL, address=(SELECT address FROM members WHERE did=people.did) WHERE bot=0 AND bot_key IS NOT NULL`)
       for (const k of ['contract', 'results', 'result_tx', 'chain_match', 'pitch_closing', 's1_rank', 'r1_deadline', 'r1_opened', 'r1_ends']) run('DELETE FROM kv WHERE k=?', k)
       set('epoch', get('epoch', 1) + 1); audit('event.reset', 'event', phase(), 'not_started'); set('phase', 'not_started')
@@ -433,7 +472,7 @@ export function tick() {
     // Round 1 has a fixed length: it closes by itself, finished or not.
     const ends = get('r1_ends', null)
     if (ends && t >= ends && phase() === 'r1_live') { audit('round1.time_up', 'round 1', null, `${cfg().r1Minutes} minutes`); closeR1() }
-    if (by && t >= by && phase() === 'r1_live' && run(`UPDATE people SET r1_start=? WHERE role='team' AND r1_start IS NULL`, by).changes) changed()
+    if (by && t >= by && phase() === 'r1_live' && run(`UPDATE people SET r1_start=? WHERE role='team' AND wild IS NULL AND r1_start IS NULL`, by).changes) changed()
     for (const s of all(`SELECT * FROM slots WHERE state='armed' AND auto_at<=?`, t)) try { reveal(s) } catch (e) { run(`UPDATE slots SET state='draft', auto_at=NULL, auto_error=? WHERE id=?`, (e as Error).message, s.id); audit('question.auto_failed', `S${s.session} Q${s.num} ${s.domain}`, null, (e as Error).message); changed() }
     for (const s of all(`SELECT * FROM slots WHERE state='live' AND closes_at+${GRACE}<?`, t)) lockSlot(s)
     const c = teams().find(x => x.pitch_state === 'closing')
@@ -463,7 +502,7 @@ export function publicView() {
     // Ranks only. Raw XP never leaves the admin view.
     s1: published() ? s1Ranking().map((t, i) => ({ id: t.id, name: t.name, rank: i + 1, qualified: !!person(t.id).qualified })) : null,
     pitches: ['s2_locked', 'r3_live', 'r3_revealed', 'published'].includes(ph) ? pitches().map(t => ({ id: t.id, name: t.name, domain: t.domain, state: t.pitch_state, sealed: one('SELECT count(*) n FROM bids WHERE target=?', t.id).n })) : null,
-    onStage: live?.id ?? null, upNext: next?.id ?? null, results: ph === 'published' ? { ...get('results'), tx: get('result_tx', null) } : null, teams: teams().map(t => ({ id: t.id, name: t.name, domain: t.domain, joined: !!t.did, out: !t.r2 && ph !== 'not_started' && ph !== 'r1_live' })),
+    onStage: live?.id ?? null, upNext: next?.id ?? null, results: ph === 'published' ? { ...get('results'), tx: get('result_tx', null) } : null, teams: teams().map(t => ({ id: t.id, name: t.name, domain: t.domain, joined: !!t.did, wild: t.wild != null, out: !t.r2 && t.wild == null && ph !== 'not_started' && ph !== 'r1_live' })),
     question: ['s1_live', 's2_live'].includes(ph) ? onScreen() : null,
   }
 }
@@ -483,11 +522,11 @@ export function playerView(p: Person, me: Session) {
   const ph = phase(), cs = clueList(), cur = p.r1_start && !p.r1_finish && ph === 'r1_live' ? cs[p.r1_index] : null
   const ses = session(), inSes = p.role === 'team' && !!p.r2 && ((ph === 's1_live') || (ph === 's2_live' && p.qualified))
   const ss = inSes ? all('SELECT * FROM slots WHERE session=? AND domain=? ORDER BY num', ses, p.domain) : []
-  const d = p.role === 'team' ? domain(p.domain) : null, r3 = ['s2_locked', 'r3_live', 'r3_revealed', 'published'].includes(ph)
+  const d = p.role === 'team' && p.domain !== WILD ? domain(p.domain) : null, r3 = ['s2_locked', 'r3_live', 'r3_revealed', 'published'].includes(ph)
   const funded = p.address && one(`SELECT 1 FROM jobs WHERE kind='fund' AND status='done' AND payload LIKE ?`, `%${p.address}%`)
   return {
     ...publicView(),
-    me: { id: p.id, role: p.role, name: p.name, domain: p.domain, address: me.address, seat: p.address, lead: me.did === p.did, driver: p.driver === me.token || p.driver == null, devices: one('SELECT count(*) n FROM sessions WHERE person=? AND seen>?', p.id, now() - 15_000).n, qualified: published() ? !!p.qualified : null, cut: p.role === 'team' && !p.r2 && !['not_started', 'r1_live'].includes(ph) },
+    me: { id: p.id, role: p.role, name: p.name, domain: p.domain, address: me.address, seat: p.address, lead: me.did === p.did, driver: p.driver === me.token || p.driver == null, devices: one('SELECT count(*) n FROM sessions WHERE person=? AND seen>?', p.id, now() - 15_000).n, qualified: published() ? !!p.qualified : null, wild: p.role === 'team' ? p.wild : null, cut: p.role === 'team' && !p.r2 && p.wild == null && !['not_started', 'r1_live'].includes(ph) },
     weights: cfg().weights,
     hunt: p.role === 'team' ? { start: p.r1_start, finish: p.r1_finish, index: p.r1_index, total: cs.length, clue: cur ? { id: cur.id, title: cur.title, text: cur.text, files: cur.resource ? cur.resource.split(',') : [], wait: p.r1_wait && p.r1_wait > now() ? p.r1_wait : null, hint: p.r1_hint } : null } : null,
     business: d ? { company: d.company, context: d.context, numbers: d.numbers, growth: d.growth } : null,
@@ -511,7 +550,7 @@ export function adminView(me: Person) {
   const inv = ['r3_live', 's2_locked', 'r3_revealed', 'published'].includes(ph)
   return {
     ...publicView(), me: { id: me.id, name: me.name, role: me.role }, cfg: cfg(), bots: get('bots', false), scorer: ai.scorer(), hasKey: ai.hasKey(), via: ai.via(), email: !!process.env.PRIVY_APP_ID?.trim(), bank: BANK, scoringLocked: scoringLocked(), domains: [...new Set([...DOMAINS.map(d => d.key), ...domainsInUse()])],
-    people: all('SELECT * FROM people ORDER BY id').filter(p => ['team', 'judge'].includes(p.role)).map(p => ({ id: p.id, role: p.role, name: p.name, domain: p.domain, code: p.code, claimed: !!p.did, bot: !!p.bot, address: p.address, online: p.bot ? true : now() - (p.last_seen ?? 0) < 12_000, qualified: !!p.qualified, hunt: p.r1_index, hint: p.r1_hint, coi: coi(p).map(nameOf), coiDeclared: !!p.coi_declared, wallet: p.wallet, ...(inv && p.wallet != null ? { canBid: canBid(p), needs: needs(p), backed: backed(p.id) } : {}) })),
+    people: all('SELECT * FROM people ORDER BY id').filter(p => ['team', 'judge'].includes(p.role)).map(p => ({ id: p.id, role: p.role, name: p.name, domain: p.domain, code: p.code, claimed: !!p.did, bot: !!p.bot, address: p.address, online: p.bot ? true : now() - (p.last_seen ?? 0) < 12_000, qualified: !!p.qualified, hunt: p.r1_index, hint: p.r1_hint, coi: coi(p).map(nameOf), coiDeclared: !!p.coi_declared, wallet: p.wallet, wild: p.role === 'team' ? p.wild : null, fixed: funded(p), ...(inv && p.wallet != null ? { canBid: canBid(p), needs: needs(p), backed: backed(p.id) } : {}) })),
     clueList: clueList(), xp: s1Board().map(t => { const v = xp(t.id); return { ...t, total: v.x, totalTime: v.t } }).sort((a, b) => ph === 's2_live' ? b.total - a.total || a.totalTime - b.totalTime || a.id - b.id : 0),
     log: ph === 'r3_live' ? bidLog() : null,
     slots: all('SELECT * FROM slots ORDER BY session DESC,num,domain').map(s => ({ ...s, ready: ready(s), teams: eligible(s).map(t => { const a = one('SELECT * FROM answers WHERE slot=? AND team=?', s.id, t.id), pr = one('SELECT * FROM prompts WHERE slot=? AND team=?', s.id, t.id); return { id: t.id, name: t.name, prompt: pr?.text, source: pr?.source, acked: !!ackOf(s.id, t.id), answer: a ? { ...a, flags: JSON.parse(a.flags) } : null } }) })),

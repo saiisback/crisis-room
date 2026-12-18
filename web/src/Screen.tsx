@@ -11,13 +11,13 @@ export function Screen() {
   useEffect(() => { document.title = 'Big screen | The Crisis Room' }, [])
   if (!s) return <main data-room="screen" className="screen sky"><h1>The Crisis Room</h1></main>
   const p = s.phase, at = AT[p] ?? 2, on = s.pitches?.find((x: any) => x.id === s.onStage), next = s.pitches?.find((x: any) => x.id === s.upNext), q = s.question, full = document.fullscreenEnabled && !document.fullscreenElement
-  const st = (i: number): Leg['state'] => i < at ? 'done' : i === at ? 'now' : 'next', fin = s.r1?.filter((t: any) => t.time).length ?? 0, sealed = s.pitches?.filter((t: any) => t.state === 'locked').length ?? 0, n = s.teams.length
+  const st = (i: number): Leg['state'] => i < at ? 'done' : i === at ? 'now' : 'next', fin = s.r1?.filter((t: any) => t.time).length ?? 0, sealed = s.pitches?.filter((t: any) => t.state === 'locked').length ?? 0, field = s.teams.filter((t: any) => !t.wild || s.r1?.some((x: any) => x.id === t.id)), n = field.length
   const first = s.r1Opened ?? Infinity
   const legs: Leg[] = [
     { name: 'Hunt', icon: MagnifyingGlass, state: st(0), of: n, done: at > 0 ? n : fin, label: at === 0 ? p === 'r1_live' ? s.r1Ends ? 'Time left in the treasure hunt' : 'The treasure hunt is on' : 'The hunt is closed' : 'Treasure hunt', big: p === 'r1_live' ? s.r1Ends ? <Timer to={s.r1Ends} /> : isFinite(first) ? <Elapsed from={first} /> : '0:00' : 'Hunt', count: at > 0 ? 'Complete' : undefined },
     { name: 'Crisis', icon: Fire, state: st(1), of: q?.total || 1, done: at > 1 ? q?.total || 1 : (q ? q.num ?? Math.min(...q.domains.map((d: any) => d.num)) : at === 1 ? 1 : 0), label: q ? q.live ? q.together ? 'Every team answers about its own business' : 'Each business is on its own clock' : q.scoring ? 'Scoring the answers' : q.num !== 0 ? 'The next crisis is coming' : 'The first crisis is coming' : 'Business crisis', big: q?.closes_at ? <Timer to={q.closes_at} /> : q?.live ? 'Live' : q ? 'Stand by' : 'Crisis', count: at > 1 ? 'Complete' : q ? undefined : ' ' },
     { name: 'Pitch', icon: HandCoins, state: st(2), of: s.pitches?.length || 1, done: at > 2 ? s.pitches?.length || 1 : sealed, label: on ? on.state === 'closing' ? 'Bidding is closing' : 'Bidding is open' : at === 2 ? next ? 'Up next' : 'All bids are in' : 'Pitch and invest', big: at === 2 && (on ?? next) ? (on ?? next).name : 'Pitch', count: at > 2 ? 'Complete' : at === 2 ? undefined : ' ' }]
-  const teams = (f: (t: any) => Partial<Cell>) => <Hive cells={s.teams.map((t: any) => ({ ...t, ...f(t) }))} />
+  const teams = (f: (t: any) => Partial<Cell>) => <Hive cells={(['r1_live', 's1_live', 's2_live'].includes(p) ? field : s.teams).map((t: any) => ({ ...t, ...f(t) }))} />
   const body = () => {
     switch (p) {
       case 'not_started': return <div className="split"><div><h1>Take your seat</h1><p className="lead">Scan the code, sign in, and enter your team code.</p><p className="url">{location.host}/team</p>{teams(t => ({ tone: t.joined ? 'mint' : 'lock', label: t.joined ? 'joined' : 'not joined' }))}</div><Code url={`${location.origin}/team`} /></div>

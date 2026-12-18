@@ -10,10 +10,12 @@ import { Card, domainIcon, Hex, Hive, Tabs, Track, type Leg, type Tab } from './
 
 type Role = 'team' | 'judge'
 type Status = { tone: 'go' | 'wait' | 'done'; text: string; to?: number; from?: number }
+/** A wild card with nothing to do until round 3: it never hunts and has no questions. */
+const idle = (s: any) => s.me.wild != null && AT[s.phase] < 2 && !s.hunt?.start && !s.questions?.length
 const AT: Record<string, number> = { not_started: -1, r1_live: 0, r1_closed: 0, s1_live: 1, s1_closed: 1, qualified: 1, s2_live: 1, s2_locked: 2, r3_live: 2, r3_revealed: 2, published: 3 }
 /** The three rounds, with this player's own progress in each. */
 function legsOf(s: any, st: Status): Leg[] {
-  const team = s.me.role === 'team', at = AT[s.phase], state = (i: number): Leg['state'] => i < at ? 'done' : i === at ? 'now' : 'next', mine = s.growth.find((t: any) => t.id === s.me.id)?.rounds ?? [], i = s.invest, h = s.hunt, q = s.question
+  const member = s.me.role === 'team', team = member && !(s.me.wild != null && !s.hunt?.start), at = AT[s.phase], state = (i: number): Leg['state'] => i < at ? 'done' : i === at ? 'now' : 'next', mine = s.growth.find((t: any) => t.id === s.me.id)?.rounds ?? [], i = s.invest, h = s.hunt, q = s.question
   const live = s.questions?.find((x: any) => x.state === 'live'), asked = s.questions?.filter((x: any) => x.answer).length ?? 0, out = s.phase === 's2_live' && team && !s.me.qualified, rank = (r: number) => mine[r] ? nth(mine[r].rank) : 'Done'
   const fin = s.r1?.filter((t: any) => t.time).length ?? 0
   return [
@@ -21,7 +23,7 @@ function legsOf(s: any, st: Status): Leg[] {
       big: at > 0 ? team ? rank(0) : 'Done' : team && h.finish ? dur(h.finish - h.start) : team && h.start && s.phase === 'r1_live' ? <Timer from={h.start} /> : team ? '0:00' : `${fin} / ${s.teams.length}` },
     { name: 'Crisis', icon: Fire, state: state(1), label: at > 1 ? team ? 'You placed' : 'Business crisis' : at < 1 ? team ? 'Answer well to win up to' : 'Teams win a budget up to' : team ? out ? 'Session 2 is for qualifiers' : st.text : 'Teams are answering', of: at === 1 && team && !out ? s.questions?.length || 1 : q?.total || 1, done: at > 1 ? q?.total || 1 : at < 1 ? 0 : team && !out ? s.questions?.length ? asked : 1 : q?.num ?? 1, count: at > 1 ? 'Complete' : at < 1 ? '15,000 EC' : undefined,
       big: at > 1 ? team ? rank(1) : 'Done' : at < 1 ? '15,000' : live && !live.answer ? <Timer to={live.closes_at} /> : s.phase === 'qualified' && s.me.qualified ? 'Qualified' : !team && q?.closes_at ? <Timer to={q.closes_at} /> : 'Stand by' },
-    { name: 'Invest', icon: HandCoins, state: state(2), label: at > 2 ? team && mine[2] ? 'You placed' : 'You invested' : at === 2 ? 'EC left to invest' : 'Back at least three teams', of: 3, done: Math.min(3, i?.backed ?? 0), big: at > 2 ? team && mine[2] ? rank(2) : 'Done' : i?.remaining != null ? ec(i.remaining) : at === 2 ? '0' : '3 teams', count: at > 2 ? 'Complete' : at === 2 && i ? <>{i.backed}<em> / 3 backed</em></> : undefined }]
+    { name: 'Invest', icon: HandCoins, state: state(2), label: at > 2 ? member && mine[2] ? 'You placed' : 'You invested' : at === 2 ? 'EC left to invest' : 'Back at least three teams', of: 3, done: Math.min(3, i?.backed ?? 0), big: at > 2 ? member && mine[2] ? rank(2) : 'Done' : i?.remaining != null ? ec(i.remaining) : at === 2 ? '0' : '3 teams', count: at > 2 ? 'Complete' : at === 2 && i ? <>{i.backed}<em> / 3 backed</em></> : undefined }]
 }
 const bidStatus = (s: any): Status => {
   const i = s.invest, on = s.pitches?.find((p: any) => p.id === s.onStage), has = i?.bids?.some((b: any) => b.target === s.onStage)
@@ -36,6 +38,7 @@ function statusOf(s: any): Status {
   if (s.me.role === 'judge' && !s.invest?.coiDeclared) return { tone: 'go', text: 'Declare your conflicts of interest' }
   if (s.phase === 'r3_live') return bidStatus(s)
   if (s.me.role === 'judge') return { tone: 'wait', text: 'Nothing for you to do yet' }
+  if (idle(s)) return { tone: 'wait', text: 'You join in round 3' }
   if (s.phase === 'r1_live') return s.hunt.finish ? { tone: 'done', text: 'You finished the hunt' } : s.hunt.start ? { tone: 'go', text: 'Solve the clue', from: s.hunt.start } : { tone: 'go', text: 'Your turn: start the hunt' }
   const q = s.questions?.find((q: any) => q.state === 'live')
   if (q) return q.answer ? { tone: 'done', text: 'Your answer is in' } : { tone: 'go', text: 'Answer before time runs out', to: q.closes_at }
@@ -55,17 +58,17 @@ export function Portal({ role }: { role: Role }) {
   const out = async () => { await api('logout', {}).catch(() => {}); try { sessionStorage.setItem('cr_out', '1') } catch {} await reload() }
   if (wrong) return <Door role={role}><Card tab="gold" head="Already signed in"><h2>This browser is signed in as {s.me.role === 'team' ? `team ${s.me.name}` : s.me.name}</h2><p>To use the {role} portal here, sign out first, then sign in with a different account and your {role} code.</p><div className="row"><a className="btn primary" href={'/' + s.me.role}>Go to the {s.me.role} portal</a><Btn onClick={out}>Sign out</Btn></div></Card></Door>
   const go = st!.tone === 'go', I = role === 'team' ? domainIcon(s.me.domain) : Scales, last = s.growth.find((t: any) => t.id === s.me.id)?.rounds.findLast((r: any) => r)
-  const tabs: [string, string, any, boolean?][] = role === 'team' ? [['now', 'Now', Play, go && tab !== 'now'], ['business', 'My business', Buildings], ['standings', 'Standings', Trophy], ['wallet', 'My bids', WalletIcon]] : [['now', 'Now', Play, go && tab !== 'now'], ['wallet', 'My bids', WalletIcon], ['standings', 'Standings', Trophy], ['conflicts', 'Conflicts', Scales]]
+  const tabs: [string, string, any, boolean?][] = role === 'team' ? [['now', 'Now', Play, go && tab !== 'now'], ...(s.business ? [['business', 'My business', Buildings] as [string, string, any]] : []), ['standings', 'Standings', Trophy], ['wallet', 'My bids', WalletIcon]] : [['now', 'Now', Play, go && tab !== 'now'], ['wallet', 'My bids', WalletIcon], ['standings', 'Standings', Trophy], ['conflicts', 'Conflicts', Scales]]
   return <div data-room={role} className="room sky">
     <header className="plate"><p className="title">{tab === 'now' ? s.phase === 'published' ? 'Results' : 'The Crisis Room' : tabs.find(t => t[0] === tab)![1]}</p><div className="who"><b>{s.me.name}</b><span>{role === 'team' ? `Team, ${s.me.domain}` : 'Judge'}</span>{s.me.qualified && <span className="tag gold">Qualified</span>}</div>{!live && <span className="tag gold">Reconnecting</span>}<Hex className="me" ring={last ? last.score / 100 : 0}><I weight="fill" aria-hidden /></Hex></header>
     <Tabs list={tabs} at={tab} go={set} />
     <p className="sr" role="status">{st!.text}</p>
-    <main key={tab}>{tab === 'now' ? <><Track legs={legsOf(s, st!)} /><Device s={s} reload={reload} /><Now s={s} /></> : tab === 'business' ? <Business s={s} /> : tab === 'standings' ? <Standings s={s} /> : tab === 'conflicts' ? <Coi s={s} /> : <MyBids s={s} />}</main>
+    <main key={tab}>{tab === 'now' ? <><Track legs={legsOf(s, st!)} /><Device s={s} reload={reload} /><Now s={s} /></> : tab === 'business' && s.business ? <Business s={s} /> : tab === 'standings' ? <Standings s={s} /> : tab === 'conflicts' ? <Coi s={s} /> : <MyBids s={s} />}</main>
     <footer className="foot"><button className="link" onClick={out}><SignOut weight="bold" aria-hidden />Sign out</button><Contract chain={s.chain} /></footer></div>
 }
 
 /** Shown to teammates and second devices: they see everything, one device answers. */
-const Device = ({ s, reload }: { s: any; reload: () => Promise<void> }) => s.me.role !== 'team' || s.me.driver || !['r1_live', 's1_live', 's2_live'].includes(s.phase) || s.hunt.finish && s.phase === 'r1_live' ? null : <div className="alert ask"><div className="grow"><b>You are following along.</b> Another device is answering for {s.me.name}.</div><Btn kind="primary" onClick={() => attempt(async () => { await api('drive', {}); await reload() }, 'This device answers for your team now.')}>Answer from this device</Btn></div>
+const Device = ({ s, reload }: { s: any; reload: () => Promise<void> }) => s.me.role !== 'team' || s.me.driver || idle(s) || !['r1_live', 's1_live', 's2_live'].includes(s.phase) || s.hunt.finish && s.phase === 'r1_live' ? null : <div className="alert ask"><div className="grow"><b>You are following along.</b> Another device is answering for {s.me.name}.</div><Btn kind="primary" onClick={() => attempt(async () => { await api('drive', {}); await reload() }, 'This device answers for your team now.')}>Answer from this device</Btn></div>
 
 const Door = ({ role, children }: { role: Role; children: ReactNode }) => <div data-room={role} className="door sky"><section className="door-side"><a href="/">The Crisis Room</a><Hex>{role === 'team' ? <UsersThree weight="fill" aria-hidden /> : <Scales weight="fill" aria-hidden />}</Hex><h1>{role === 'team' ? 'Team portal' : 'Judge portal'}</h1><p>{role === 'team' ? 'Solve the hunt, survive the crisis, then invest in the teams you believe in.' : 'Hear every pitch, then put your credits behind the teams you would back.'}</p></section><main>{children}</main></div>
 // Signing back in happens by itself, but never over and over: after two tries in a minute it waits for a tap.
@@ -99,6 +102,7 @@ const How = ({ role }: { role: Role }) => <ol className="cards">{([['Hunt', Magn
 function Now({ s }: { s: any }) {
   const team = s.me.role === 'team'
   if (!team && !s.invest?.coiDeclared && !['r3_revealed', 'published'].includes(s.phase)) return <Coi s={s} />
+  if (idle(s)) return <Wait t="You are in round 3 as a wild card.">You skip the treasure hunt and the questions. In round 3 you pitch your business, and you invest {ec(s.me.wild)} EC in the other teams. This screen changes when round 3 starts, so keep it open.</Wait>
   if (s.me.cut && !['s2_locked', 'r3_live', 'r3_revealed', 'published'].includes(s.phase)) return <Wait t="Your event ends with round 1.">The fastest teams in the treasure hunt went on to round 2, and your team was not one of them. Thank you for playing. You can still follow the event in Standings.</Wait>
   if (s.me.cut && ['s2_locked', 'r3_live'].includes(s.phase)) return <Wait t="Round 3 is on.">Your team is not in this round. Results appear here when bidding is over.</Wait>
   switch (s.phase) {
@@ -118,7 +122,7 @@ function Now({ s }: { s: any }) {
 const Standings = ({ s }: { s: any }) => <><section><Growth teams={s.growth} me={s.me.id} /></section>{s.r1 && <Board s={s} />}</>
 function MyBids({ s }: { s: any }) {
   const i = s.invest
-  return <><section>{i?.budget != null ? <Purse i={i} /> : <p>{s.me.role === 'team' ? 'Your budget arrives after round 2. The better you answer, the more you can invest.' : 'Your credits arrive when round 2 ends.'}</p>}</section>
+  return <><section>{i?.budget != null ? <Purse i={i} /> : <p>{s.me.wild != null ? `You have ${ec(s.me.wild)} EC to invest in round 3. It arrives when round 2 ends.` : s.me.role === 'team' ? 'Your budget arrives after round 2. The better you answer, the more you can invest.' : 'Your credits arrive when round 2 ends.'}</p>}</section>
     {i?.bids?.length > 0 ? <section><table><thead><tr><th>Team</th><th>Amount</th><th>Status</th></tr></thead><tbody>{i.bids.map((b: any) => <tr key={b.target}><td><b>{s.teams.find((t: any) => t.id === b.target)?.name}</b></td><td className="num">{ec(b.amount)} EC</td><td>{b.seal_tx ? <Tx chain={s.chain} hash={b.seal_tx}>Sealed on chain</Tx> : 'Sealing…'}</td></tr>)}</tbody></table></section> : i?.budget != null && <p>Your sealed bids will be listed here.</p>}
     {s.me.seat && <p>Wallet <span className="num">{s.me.seat.slice(0, 6)}…{s.me.seat.slice(-4)}</span></p>}</>
 }
