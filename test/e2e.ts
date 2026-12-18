@@ -110,6 +110,7 @@ ok((await N[0].state()).questions.length === 0, 'non-qualifiers get no session 2
 await until(async () => (await A()).slots.filter((s: any) => s.session === 2).every((s: any) => s.ready), 'session 2 ready')
 await play(1, Q, 2)
 ok((await N[0].req('/api/answer', { slot: (await A()).slots.find((s: any) => s.session === 2).id, text })).s === 403, 'non-qualifier answer rejected by the server')
+ok((await ad.req('/api/admin/lock_s2', { ids: [T[0].id] })).s === 400, 'round 3 needs at least two chosen teams')
 await do_('lock_s2'); a = await A()
 const w = (id: number) => a.people.find((p: any) => p.id === id).wallet
 ok(Math.max(...top.map(w)) === 15000 && T.every(t => w(t.id) >= 8000 && w(t.id) <= 15000) && Math.min(...T.map(t => w(t.id))) === 8000, `budgets ${T.map(t => w(t.id)).join(', ')}`)

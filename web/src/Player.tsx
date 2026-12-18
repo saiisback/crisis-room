@@ -103,7 +103,7 @@ function Now({ s }: { s: any }) {
   if (s.me.cut && ['s2_locked', 'r3_live'].includes(s.phase)) return <Wait t="Round 3 is on.">Your team is not in this round. Results appear here when bidding is over.</Wait>
   switch (s.phase) {
     case 'not_started': return <><Wait t="You're in.">{team ? 'Round 1 opens here as soon as the organisers start it.' : 'This screen changes when it is your turn.'}</Wait><How role={s.me.role} /></>
-    case 'r1_live': return team ? <Hunt s={s} /> : <Board s={s} />
+    case 'r1_live': return <>{s.r1Ends && <div className="alert"><b>Round 1 ends in <Timer to={s.r1Ends} /></b>. It closes for everyone at that moment, finished or not.</div>}{team ? <Hunt s={s} /> : <Board s={s} />}</>
     case 'r1_closed': return <Wait t="Round 1 is closed.">{team && s.hunt.finish ? `You finished in ${dur(s.hunt.finish - s.hunt.start)}. ` : ''}{team && !s.hunt.finish ? 'You did not finish every clue, so this round scores 0. ' : ''}See how everyone did in Standings. The organisers are confirming which teams go on to round 2.</Wait>
     case 's1_live': case 's2_live':
       if (!team) return <><Wait t="Teams are in a crisis.">They are answering timed questions. You invest after they pitch.</Wait><How role="judge" /></>
