@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Crown } from '@phosphor-icons/react'
 import { useNow } from './api'
 import { domainIcon, Hex } from './kit'
-export const ec = (n: number) => n.toLocaleString('en-US')
+export const ec = (n?: number | null) => (n ?? 0).toLocaleString('en-US')
 export const nth = (n: number) => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')
 export const dur = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
 export const Timer = ({ from, to }: { from?: number; to?: number }) => { const n = useNow(); const left = to ? to - n : 0; return <span className={'num timer' + (to && left < 15_000 ? ' hot' : '')}>{dur(to ? left : n - from!)}</span> }
