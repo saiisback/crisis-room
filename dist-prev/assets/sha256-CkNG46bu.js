@@ -1,0 +1,1 @@
+import{o as e,r as t,s as n,t as r}from"./structs-CpatQ-29.js";import{c as i}from"./secp256k1-DDkCoJKf.js";function a(i){let a;if(typeof i==`string`)a=t(i);else{let e=r(i),o=i.length;for(let r=0;r<o;r++){let o=i[r];if(!n(o)){a=t(o,e);break}}}if(!a)throw new e({signature:i});return a}var o=i;export{a as n,o as t};

@@ -1,0 +1,1 @@
+import{a as e}from"./Value-LxLegnNd.js";function t(t,n=`wei`){return e(t,n)}export{t};
