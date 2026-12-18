@@ -28,7 +28,7 @@ export async function botTick() {
       if (ph === 'r1_live' && p.role === 'team') {
         if (!p.r1_start) G.r1Start(p)
         else if (!p.r1_finish && at(`r1:${p.id}:${p.r1_index}`, 3, 12)) { const c = all('SELECT * FROM clues ORDER BY ord,id')[p.r1_index]; G.r1Answer(p, c.id, c.answer.split('|')[0]) }
-      } else if ((ph === 's1_live' || (ph === 's2_live' && p.qualified)) && p.role === 'team') {
+      } else if (p.r2 && (ph === 's1_live' || (ph === 's2_live' && p.qualified)) && p.role === 'team') {
         const s = one(`SELECT * FROM slots s WHERE domain=? AND session=? AND state='live' AND NOT EXISTS(SELECT 1 FROM answers WHERE slot=s.id AND team=?)`, p.domain, ph === 's2_live' ? 2 : 1, p.id)
         if (s) { G.ack(p, s.id); if (at(`q:${s.id}:${p.id}`, 2, 9)) G.submitAnswer(p, s.id, A[Math.floor(Math.random() * A.length)]) }
       } else if (ph === 'r3_live') {

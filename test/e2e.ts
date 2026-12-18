@@ -68,6 +68,10 @@ for (const [i, t] of T.entries()) {
 await do_('hint_clue', { team: T[7].id, text: 'Look at the first letters' }); ok((await T[7].state()).hunt.clue.hint === 'Look at the first letters', 'a hint reaches the stuck team')
 await do_('skip_clue', { team: T[7].id, reason: 'clue would not open' }); ok((await T[7].state()).hunt.index === 1, 'an organiser can skip a clue')
 await do_('close_r1'); const g = (await T[0].state()).growth
+{ const all = (await A()).r1.map((t: any) => t.id), last = T.find(t => t.id === all[7])!
+  ok((await A()).r1.every((t: any) => t.r2), 'everyone goes to round 2 when the cut is larger than the field')
+  await do_('select_r2', { ids: all.slice(0, 7) }); ok((await last.state()).me.cut && !(await T[0].state()).me.cut && (await A()).xp.length === 7, 'organisers choose who goes to round 2 and the rest are cut')
+  await do_('select_r2', { ids: all }); ok(!(await last.state()).me.cut, 'a deselected team can be put back before session 1') }
 ok(g.filter((x: any) => x.rounds[0].score === 100).length >= 1 && g[7].rounds[0].score === 0, 'G1: fastest is 100, unfinished is 0')
 
 console.log('Round 2'); await do_('start_s1')
